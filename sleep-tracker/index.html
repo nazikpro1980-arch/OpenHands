@@ -1,0 +1,1264 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ночник — трекер сна</title>
+<meta name="description" content="Умный будильник, запись храпа и разговоров во сне, миксер звуков для засыпания. Всё хранится на телефоне.">
+<meta name="theme-color" content="#0a0d18">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Ночник">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+/* Layout: single column phone app, fixed bottom tab bar, full-screen night + alarm overlays. Deliberately dark-only: it is used in a dark bedroom. */
+:root{
+  --ink:#0a0d18; --surface:#121729; --surface2:#1a2038; --line:#272e4a;
+  --text:#ece8df; --muted:#8c91aa; --dim:#5c6180;
+  --lamp:#f0b46a; --lamp-ink:#2a1a06; --moon:#9cc3d5;
+  --snore:#e8906f; --talk:#8fcaa8; --cough:#dcc46c; --other:#97a0c4; --danger:#e8746d;
+  --bar:#3a4366;
+  --f-display: ui-rounded,"SF Pro Rounded","Nunito",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --f-body: system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --r:18px;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--ink);color:var(--text);font:15px/1.45 var(--f-body);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent;overscroll-behavior-y:none}
+[hidden]{display:none!important}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--lamp);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.app{max-width:560px;margin:0 auto;padding-top:env(safe-area-inset-top,0px);padding-bottom:calc(84px + env(safe-area-inset-bottom,0px));padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.top{display:flex;align-items:baseline;justify-content:space-between;padding-block:18px 10px}
+.top h1{margin:0;font:700 30px/1.1 var(--f-display);letter-spacing:-.01em}
+.top .sub{color:var(--muted);font-size:13px}
+.view{display:flex;flex-direction:column;gap:14px}
+
+.banner{background:#2b2133;border:1px solid #4a3550;border-radius:14px;padding:12px 14px;font-size:14px;display:flex;gap:10px;align-items:flex-start;justify-content:space-between}
+.banner.warn{background:#2d2417;border-color:#5b4422}
+.banner .x{background:none;border:0;color:var(--muted);font-size:18px;line-height:1;padding:2px 4px}
+.banner .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+#banners{display:flex;flex-direction:column;gap:10px}
+#banners:empty{display:none}
+
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px;display:flex;flex-direction:column;gap:14px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.row>div:first-child{min-width:0}
+.t{font-weight:600}
+.s{color:var(--muted);font-size:13px}
+.field{display:flex;flex-direction:column;gap:8px}
+h2{margin:8px 0 0;font:700 20px/1.2 var(--f-display);display:flex;align-items:center;gap:8px}
+.count{background:var(--surface2);color:var(--muted);font:600 13px/1 var(--f-body);padding:5px 9px;border-radius:99px}
+.muted{color:var(--muted)}
+.tip{color:var(--muted);font-size:13px;margin:0;text-wrap:pretty}
+
+/* switches */
+.sw{position:relative;flex:none;width:50px;height:30px}
+.sw input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}
+.sw span{position:absolute;inset:0;background:var(--surface2);border:1px solid var(--line);border-radius:99px;transition:.2s}
+.sw span::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--muted);transition:.2s}
+.sw input:checked+span{background:var(--lamp);border-color:var(--lamp)}
+.sw input:checked+span::after{transform:translateX(20px);background:var(--lamp-ink)}
+.sw input:focus-visible+span{outline:2px solid var(--lamp);outline-offset:2px}
+
+/* chips */
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chips.scroll{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-inline:-16px;padding-inline:16px}
+.chips.scroll::-webkit-scrollbar{display:none}
+.chip{flex:none;background:var(--surface2);border:1px solid var(--line);border-radius:99px;padding:7px 13px;font-size:14px;white-space:nowrap}
+.chip[aria-pressed="true"]{background:var(--lamp);border-color:var(--lamp);color:var(--lamp-ink);font-weight:600}
+
+/* buttons */
+.btn{border:1px solid var(--line);background:var(--surface2);border-radius:14px;padding:10px 16px;font-weight:600}
+.btn.small{padding:7px 12px;font-size:14px;border-radius:12px}
+.btn.primary{background:var(--lamp);border-color:var(--lamp);color:var(--lamp-ink)}
+.btn.big{width:100%;padding:17px;font:700 18px/1 var(--f-display);border-radius:18px}
+.btn.ghost{background:transparent}
+.btn.danger{color:var(--danger);border-color:#5a2f33}
+.btn:disabled{opacity:.45;cursor:default}
+.round{width:52px;height:52px;border-radius:50%;padding:0;display:grid;place-items:center;flex:none}
+.round svg{width:22px;height:22px}
+
+/* sleep hero */
+.hero{display:flex;flex-direction:column;align-items:center;gap:4px;padding-block:8px 6px}
+.eyebrow{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.12em}
+.wake input{background:none;border:0;font:700 64px/1 var(--f-display);font-variant-numeric:tabular-nums;color:var(--text);text-align:center;letter-spacing:-.02em;padding:0;min-width:0;width:100%}
+.wake input::-webkit-calendar-picker-indicator{display:none}
+.hint{color:var(--moon);font-size:14px}
+
+/* sounds */
+.tabs{display:flex;gap:18px;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line)}
+.tabs::-webkit-scrollbar{display:none}
+.tab{background:none;border:0;padding:10px 0;color:var(--muted);font-weight:600;white-space:nowrap;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tab[aria-selected="true"]{color:var(--text);border-color:var(--lamp)}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.tile{display:flex;flex-direction:column;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:16px 6px 12px;text-align:center;font-size:13px;line-height:1.2}
+.tile .ic{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;background:var(--surface2)}
+.tile svg{width:24px;height:24px}
+.tile[aria-pressed="true"]{border-color:var(--lamp);background:linear-gradient(180deg,#2a2422,var(--surface))}
+.tile[aria-pressed="true"] .ic{background:var(--lamp);color:var(--lamp-ink)}
+.layer{display:grid;grid-template-columns:28px minmax(0,1fr) 34px;align-items:center;gap:10px}
+.layer svg{width:22px;height:22px;color:var(--lamp)}
+.layer .nm{font-size:13px;color:var(--muted);margin-bottom:2px}
+.layer .rm{background:none;border:0;color:var(--muted);font-size:20px;width:34px;height:34px}
+input[type=range]{width:100%;accent-color:var(--lamp);height:26px;margin:0}
+.save-preset{display:flex;gap:8px}
+.save-preset input{flex:1;min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:8px 12px}
+#now-layers{display:flex;flex-direction:column;gap:10px}
+#now-layers:empty{display:none}
+
+/* journal */
+.week{display:grid;grid-template-columns:28px repeat(7,minmax(0,1fr)) 28px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:10px 4px}
+.week .nav{background:none;border:0;color:var(--muted);font-size:20px;height:44px}
+.day{background:none;border:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px 0;color:var(--muted)}
+.day b{font:700 18px/1 var(--f-display);color:var(--text);width:38px;height:38px;display:grid;place-items:center;border-radius:50%;border:2px solid transparent;font-variant-numeric:tabular-nums}
+.day[aria-pressed="true"] b{border-color:var(--lamp)}
+.day small{font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+.day i{width:5px;height:5px;border-radius:50%;background:transparent}
+.day.has i{background:var(--moon)}
+.day.future b{color:var(--dim)}
+.sess-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.bignum{font:700 30px/1.1 var(--f-display);font-variant-numeric:tabular-nums}
+.facts{display:flex;flex-wrap:wrap;gap:6px}
+.fact{font-size:12px;background:var(--surface2);border-radius:99px;padding:4px 10px;color:var(--muted)}
+.fact.warn{color:var(--cough)}
+.graph{width:100%;height:auto;display:block}
+.graph text{fill:var(--muted);font:9px var(--f-body)}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:12px;color:var(--muted)}
+.legend span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c);margin-right:6px}
+.group{display:flex;flex-direction:column;gap:6px}
+.ghead{display:flex;align-items:center;gap:10px;font-weight:600;font-size:16px;padding-top:6px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--c)}
+.clip{display:grid;grid-template-columns:44px minmax(0,1fr) 30px;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.clip:last-child{border-bottom:0}
+.clip .play{width:40px;height:40px;border-radius:50%;border:0;background:var(--surface2);display:grid;place-items:center;color:var(--text)}
+.clip .play.on{background:var(--lamp);color:var(--lamp-ink)}
+.clip .play svg{width:16px;height:16px}
+.clip .meta{display:flex;gap:10px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.clip .wave{width:100%;height:26px;display:block}
+.clip .del{background:none;border:0;color:var(--dim);font-size:18px;height:30px}
+.more{align-self:center}
+.snore{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.stat .v{font:700 22px/1.1 var(--f-display);font-variant-numeric:tabular-nums}
+.stat .l{font-size:12px;color:var(--muted)}
+.empty{text-align:center;color:var(--muted);padding:36px 12px;display:flex;flex-direction:column;gap:12px;align-items:center}
+
+/* stats */
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.tiles .card{gap:4px;padding:14px}
+.bars{display:flex;align-items:flex-end;gap:3px;height:140px;padding-top:8px}
+.bars .b{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:4px}
+.bars .b span{width:100%;max-width:26px;border-radius:5px 5px 2px 2px;background:var(--moon);min-height:2px}
+.bars .b span.snore{background:var(--snore)}
+.bars .b small{font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums;height:12px}
+.bars .b.zero span{background:var(--line)}
+
+/* tab bar */
+.tabbar{position:fixed;left:0;right:0;bottom:0;z-index:20;background:rgba(14,18,34,.92);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-top:1px solid var(--line);padding:6px max(8px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(8px,env(safe-area-inset-left,0px))}
+.tabbar .in{max-width:560px;margin:0 auto;display:grid;grid-template-columns:repeat(5,1fr)}
+.tabbar button{background:none;border:0;display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 0;color:var(--dim);font-size:11px;font-weight:600}
+.tabbar button svg{width:24px;height:24px}
+.tabbar button[aria-current="page"]{color:var(--lamp)}
+.sleeping-pill{position:fixed;top:calc(8px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);z-index:25;background:var(--lamp);color:var(--lamp-ink);border:0;border-radius:99px;padding:8px 16px;font-weight:700;box-shadow:0 6px 20px rgba(0,0,0,.4)}
+
+/* night overlay */
+.night{position:fixed;inset:0;z-index:40;background:#000;color:#b9b4a8;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;padding:calc(24px + env(safe-area-inset-top,0px)) max(20px,env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) max(20px,env(safe-area-inset-left,0px));transition:opacity 1.2s}
+.night.dim .fade{opacity:.18}
+.night .fade{transition:opacity 1.2s;display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;max-width:420px}
+.n-clock{font:300 84px/1 var(--f-display);font-variant-numeric:tabular-nums;color:#d8d2c4;letter-spacing:-.02em;transition:transform 2s}
+.n-sub{font-size:15px;color:#8a8577}
+.n-chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+.n-chip{font-size:12px;border:1px solid #2a2a2a;border-radius:99px;padding:4px 10px;color:#8a8577}
+.n-chip.ok::before{content:"● ";color:#6fae86}
+.n-chip.bad::before{content:"● ";color:var(--danger)}
+.n-warn{font-size:13px;color:var(--cough);max-width:360px}
+.n-row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.n-row .btn{background:#111;border-color:#2a2a2a;color:#b9b4a8}
+.hold{position:relative;overflow:hidden;width:100%;max-width:380px;border:1px solid #3a3a3a;background:#111;color:#d8d2c4;border-radius:18px;padding:18px;font-weight:700;font-size:16px;touch-action:none;user-select:none;-webkit-user-select:none}
+.hold .fill{position:absolute;inset:0;background:var(--lamp);transform:scaleX(0);transform-origin:left;opacity:.35}
+.hold.on .fill{transform:scaleX(1);transition:transform 1.2s linear}
+.hold span{position:relative}
+
+/* alarm overlay */
+.ring{position:fixed;inset:0;z-index:50;background:radial-gradient(120% 80% at 50% 110%,#5a3a1a 0%,#1b1424 55%,#0a0d18 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px max(24px,env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) max(24px,env(safe-area-inset-left,0px));text-align:center}
+.r-time{font:700 88px/1 var(--f-display);font-variant-numeric:tabular-nums}
+.r-why{color:var(--moon);max-width:320px}
+.ring .btn{max-width:380px}
+.ring .acts{display:flex;flex-direction:column;gap:10px;width:100%;align-items:center;margin-top:24px}
+
+.toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:60;background:#f2ede2;color:#1a1a1a;padding:10px 16px;border-radius:12px;font-size:14px;max-width:calc(100% - 32px);box-shadow:0 8px 24px rgba(0,0,0,.4)}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top"><h1 id="title">Сон</h1><span class="sub" id="top-sub"></span></header>
+  <div id="banners"></div>
+
+  <!-- SLEEP -->
+  <section id="v-sleep" class="view">
+    <div class="hero">
+      <div class="eyebrow">Подъём</div>
+      <label class="wake" for="wake"><input id="wake" type="time" value="07:30" aria-label="Время подъёма"></label>
+      <div class="hint" id="wake-hint"></div>
+    </div>
+    <div class="card">
+      <div class="row"><div><div class="t">Будильник</div><div class="s">Без будильника — просто запись ночи</div></div><label class="sw"><input type="checkbox" id="alarm-on" aria-label="Будильник"><span></span></label></div>
+      <div class="row" id="smart-row"><div><div class="t">Умный будильник</div><div class="s">Разбудит раньше, когда вы ворочаетесь — в лёгкой фазе сна</div></div><label class="sw"><input type="checkbox" id="smart" aria-label="Умный будильник"><span></span></label></div>
+      <div class="field" id="window-field"><div class="s">Окно пробуждения</div><div class="chips" id="window-chips"></div></div>
+      <div class="field" id="melody-field"><div class="row"><div class="s">Мелодия</div><button class="btn small ghost" id="preview">Прослушать</button></div><div class="chips" id="alarm-chips"></div></div>
+    </div>
+    <div class="card">
+      <div class="row"><div><div class="t">Звуки для сна</div><div class="s" id="mix-summary"></div></div><button class="btn small" data-go="sounds">Выбрать</button></div>
+      <div class="field"><div class="s">Выключить звуки через</div><div class="chips" id="timer-chips"></div></div>
+    </div>
+    <div class="card">
+      <div class="row"><div><div class="t">Запись звуков во сне</div><div class="s">Храп, разговоры, кашель. Записи хранятся только на этом телефоне</div></div><label class="sw"><input type="checkbox" id="record" aria-label="Запись звуков"><span></span></label></div>
+    </div>
+    <button class="btn primary big" id="start">Начать сон</button>
+    <p class="tip">Положите телефон у изголовья микрофоном к себе и поставьте на зарядку. Не закрывайте приложение до утра: экран сам затемнится, но гаснуть не будет.</p>
+  </section>
+
+  <!-- SOUNDS -->
+  <section id="v-sounds" class="view" hidden>
+    <div class="card">
+      <div class="row"><div><div class="t" id="now-title">Микс</div><div class="s" id="now-sub"></div></div><button class="btn round primary" id="play" aria-label="Играть"></button></div>
+      <div id="now-layers"></div>
+      <div class="field"><div class="s">Таймер</div><div class="chips" id="timer-chips2"></div></div>
+    </div>
+    <div class="chips scroll" id="preset-chips"></div>
+    <form class="save-preset" id="preset-form"><input id="preset-name" placeholder="Название своего микса" maxlength="24" aria-label="Название микса"><button class="btn small" type="submit">Сохранить</button></form>
+    <div class="tabs" id="cat-tabs" role="tablist"></div>
+    <div class="grid" id="sound-grid"></div>
+  </section>
+
+  <!-- JOURNAL -->
+  <section id="v-journal" class="view" hidden>
+    <div class="week" id="week"></div>
+    <div id="journal-body" class="view"></div>
+  </section>
+
+  <!-- STATS -->
+  <section id="v-stats" class="view" hidden>
+    <div class="chips" id="range-chips"></div>
+    <div id="stats-body" class="view"></div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="v-settings" class="view" hidden>
+    <div class="card">
+      <div class="t">Какие звуки сохранять</div>
+      <div class="chips" id="save-chips"></div>
+      <div class="s">Остальные звуки учитываются в статистике, но аудио не сохраняется.</div>
+    </div>
+    <div class="card">
+      <div class="t">Чувствительность микрофона</div>
+      <div class="chips" id="sens-chips"></div>
+      <div class="s">Высокая ловит шёпот, но больше ложных срабатываний.</div>
+    </div>
+    <div class="card">
+      <div class="t">Отложить будильник на</div>
+      <div class="chips" id="snooze-chips"></div>
+    </div>
+    <div class="card">
+      <div class="row"><div><div class="t">Хранилище</div><div class="s" id="storage-info">…</div></div></div>
+      <button class="btn danger" id="wipe">Удалить все записи</button>
+    </div>
+    <div class="card">
+      <div class="t">Установка на iPhone</div>
+      <div class="s">Safari → «Поделиться» → «На экран Домой». Так приложение работает на весь экран, офлайн, и iOS не стирает записи.</div>
+      <div class="s">Если экран всё же гаснет: Настройки → Экран и яркость → Автоблокировка → Никогда (на ночь).</div>
+    </div>
+    <p class="tip">Анализ звуков — приблизительный и не заменяет врача. Всё обрабатывается на устройстве, ничего не отправляется в интернет.</p>
+  </section>
+</div>
+
+<nav class="tabbar" aria-label="Разделы"><div class="in" id="tabbar"></div></nav>
+<button class="sleeping-pill" id="sleeping-pill" hidden>● Сон идёт — вернуться</button>
+
+<div class="night" id="night" hidden>
+  <div class="fade">
+    <div class="n-chips" id="n-chips"></div>
+    <div class="n-warn" id="n-warn" hidden></div>
+  </div>
+  <div class="fade">
+    <div class="n-clock" id="n-clock">00:00</div>
+    <div class="n-sub" id="n-alarm"></div>
+    <div class="n-sub" id="n-events"></div>
+  </div>
+  <div class="fade">
+    <div class="n-row">
+      <button class="btn small" id="n-mix"></button>
+      <button class="btn small" id="n-sounds">Звуки</button>
+    </div>
+    <button class="hold" id="n-stop"><span class="fill"></span><span>Удерживайте, чтобы проснуться</span></button>
+  </div>
+</div>
+
+<div class="ring" id="ring" hidden role="alertdialog" aria-labelledby="r-time">
+  <div class="eyebrow">Доброе утро</div>
+  <div class="r-time" id="r-time">07:30</div>
+  <div class="r-why" id="r-why"></div>
+  <div class="acts">
+    <button class="btn primary big" id="r-stop">Встаю</button>
+    <button class="btn big ghost" id="r-snooze">Отложить</button>
+  </div>
+</div>
+<div class="toast" id="toast" hidden role="status"></div>
+
+<script>
+'use strict';
+/* ================= helpers ================= */
+const $ = (s, r = document) => r.querySelector(s);
+const pad = n => String(n).padStart(2, '0');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtClock = ts => { const d = new Date(ts); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+const dayKey = ts => { const d = new Date(ts); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+const keyToDate = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d, 12); };
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return sec + ' сек';
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return m + ' мин' + (m < 10 && s ? ' ' + s + ' сек' : '');
+  return Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин';
+}
+const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0;
+const std = a => { const m = avg(a); return Math.sqrt(avg(a.map(x => (x - m) ** 2))); };
+const median = a => { const b = [...a].sort((x, y) => x - y); return b.length ? b[b.length >> 1] : 0; };
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('nochnik.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('nochnik.' + k, JSON.stringify(v)); } catch {} }
+};
+let toastT;
+function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => t.hidden = true, ms); }
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+/* ================= settings ================= */
+const DEFAULTS = { wake: '07:30', alarmOn: true, smart: true, window: 30, alarmSound: 'dawn', snooze: 9, record: true, sens: 'mid', timer: 45,
+  save: { snore: true, talk: true, cough: true, other: true } };
+const settings = Object.assign({}, DEFAULTS, LS.get('settings', {}));
+settings.save = Object.assign({}, DEFAULTS.save, settings.save || {});
+const saveSettings = () => LS.set('settings', settings);
+
+/* ================= storage (IndexedDB, memory fallback) ================= */
+const Store = (() => {
+  let dbp = null, ok = true;
+  const mem = { sessions: new Map(), clips: new Map() };
+  const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  function open() {
+    if (dbp) return dbp;
+    dbp = new Promise((res, rej) => {
+      if (!window.indexedDB) return rej(new Error('no idb'));
+      const r = indexedDB.open('nochnik', 1);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        if (!d.objectStoreNames.contains('sessions')) d.createObjectStore('sessions', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('clips')) d.createObjectStore('clips', { keyPath: 'id' }).createIndex('session', 'sessionId');
+      };
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+      r.onblocked = () => rej(new Error('blocked'));
+    }).catch(() => { ok = false; return null; });
+    return dbp;
+  }
+  async function st(name, mode) { const d = await open(); return d ? d.transaction(name, mode).objectStore(name) : null; }
+  return {
+    get ok() { return ok; },
+    open,
+    async put(name, obj) { const s = await st(name, 'readwrite'); if (!s) { mem[name].set(obj.id, obj); return; } return rq(s.put(obj)); },
+    async all(name) { const s = await st(name, 'readonly'); return s ? rq(s.getAll()) : [...mem[name].values()]; },
+    async get(name, id) { const s = await st(name, 'readonly'); return s ? rq(s.get(id)) : mem[name].get(id); },
+    async del(name, id) { const s = await st(name, 'readwrite'); if (!s) { mem[name].delete(id); return; } return rq(s.delete(id)); },
+    async delSession(sid) {
+      const d = await open();
+      if (!d) { mem.sessions.delete(sid); for (const [k, c] of mem.clips) if (c.sessionId === sid) mem.clips.delete(k); return; }
+      await new Promise((res, rej) => {
+        const t = d.transaction(['sessions', 'clips'], 'readwrite');
+        t.objectStore('sessions').delete(sid);
+        const cs = t.objectStore('clips');
+        const cur = cs.index('session').openKeyCursor(IDBKeyRange.only(sid));
+        cur.onsuccess = () => { const c = cur.result; if (c) { cs.delete(c.primaryKey); c.continue(); } };
+        t.oncomplete = res; t.onerror = () => rej(t.error);
+      });
+    },
+    async clear() {
+      const d = await open();
+      if (!d) { mem.sessions.clear(); mem.clips.clear(); return; }
+      await new Promise((res, rej) => { const t = d.transaction(['sessions', 'clips'], 'readwrite'); t.objectStore('sessions').clear(); t.objectStore('clips').clear(); t.oncomplete = res; t.onerror = () => rej(t.error); });
+    }
+  };
+})();
+
+/* ================= audio engine ================= */
+const AE = { ctx: null, master: null, noise: {}, keep: null };
+function actx() {
+  if (!AE.ctx) {
+    const C = window.AudioContext || window.webkitAudioContext;
+    AE.ctx = new C();
+    const comp = AE.ctx.createDynamicsCompressor();
+    comp.threshold.value = -12; comp.ratio.value = 4;
+    AE.master = AE.ctx.createGain();
+    AE.master.connect(comp); comp.connect(AE.ctx.destination);
+    AE.ctx.onstatechange = () => { if (Night.active) updateNight(); };
+  }
+  if (AE.ctx.state !== 'running') AE.ctx.resume().catch(() => {});
+  return AE.ctx;
+}
+function setAudioSession(type) { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch {} }
+// iOS mutes Web Audio with the ring/silent switch; a playing <audio> element moves the page into the "playback" category.
+function keepAlive() {
+  try {
+    if (!AE.keep) {
+      const url = URL.createObjectURL(new Blob([wavBytes(new Float32Array(8000), 8000)], { type: 'audio/wav' }));
+      AE.keep = new Audio(url); AE.keep.loop = true; AE.keep.setAttribute('playsinline', '');
+    }
+    if (AE.keep.paused) AE.keep.play().catch(() => {});
+  } catch {}
+}
+function noiseBuf(type) {
+  if (AE.noise[type]) return AE.noise[type];
+  const c = actx(), sr = c.sampleRate, len = sr * 6, f = Math.floor(sr * 0.25);
+  const b = c.createBuffer(2, len, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = b.getChannelData(ch), tmp = new Float32Array(len + f);
+    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, last = 0;
+    for (let i = 0; i < len + f; i++) {
+      const w = Math.random() * 2 - 1; let v;
+      if (type === 'white') v = w * 0.5;
+      else if (type === 'pink') {
+        b0 = .99886 * b0 + w * .0555179; b1 = .99332 * b1 + w * .0750759; b2 = .969 * b2 + w * .153852;
+        b3 = .8665 * b3 + w * .3104856; b4 = .55 * b4 + w * .5329522; b5 = -.7616 * b5 - w * .016898;
+        v = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * .5362) * .11; b6 = w * .115926;
+      } else { last = (last + .02 * w) / 1.02; v = last * 3.5; }
+      tmp[i] = v;
+    }
+    d.set(tmp.subarray(0, len));
+    for (let i = 0; i < f; i++) { const a = i / f; d[i] = tmp[i] * a + tmp[len + i] * (1 - a); } // seamless loop
+  }
+  return AE.noise[type] = b;
+}
+const filt = (c, type, freq, Q = 0.7) => { const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = Q; return f; };
+const gn = (c, v) => { const g = c.createGain(); g.gain.value = v; return g; };
+const chain = (...n) => { for (let i = 0; i < n.length - 1; i++) n[i].connect(n[i + 1]); return n[n.length - 1]; };
+const panner = (c, v) => { if (c.createStereoPanner) { const p = c.createStereoPanner(); p.pan.value = v; return p; } return gn(c, 1); };
+function kit(c) {
+  const k = { srcs: [], timers: [], oscs: [] };
+  k.noise = type => { const s = c.createBufferSource(); s.buffer = noiseBuf(type); s.loop = true; s.start(c.currentTime, Math.random() * 5); k.srcs.push(s); return s; };
+  k.osc = (f, type = 'sine') => { const o = c.createOscillator(); o.type = type; o.frequency.value = f; o.start(); k.oscs.push(o); return o; };
+  k.every = (ms, fn) => { fn(); k.timers.push(setInterval(fn, ms)); };
+  // random events (Poisson), scheduled slightly ahead; never bursts after the page was throttled
+  k.poisson = (rate, fire) => { let next = c.currentTime + 0.05; k.every(150, () => { const h = c.currentTime + 0.4; if (next < c.currentTime) next = c.currentTime + 0.02; while (next < h) { fire(next); next += -Math.log(1 - Math.random()) / rate(); } }); };
+  k.loop = (step, fire) => { let next = c.currentTime + 0.1, i = 0; k.every(150, () => { if (next < c.currentTime) next = c.currentTime + 0.05; while (next < c.currentTime + 0.5) { fire(next, i++); next += typeof step === 'function' ? step(i) : step; } }); };
+  k.stop = () => { k.timers.forEach(clearInterval); [...k.srcs, ...k.oscs].forEach(s => { try { s.stop(); } catch {} }); };
+  return k;
+}
+function burst(c, out, t, { f, Q = 2.5, type = 'bandpass', amp, dec, src = 'white' }) {
+  const s = c.createBufferSource(); s.buffer = noiseBuf(src);
+  const fl = filt(c, type, f, Q), g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(amp, t + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, t + dec);
+  s.connect(fl).connect(g).connect(out); s.start(t, Math.random() * 4, dec + 0.03);
+}
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+// Our own thunder must not be logged as a sleep sound.
+const selfNoise = [];
+const isSelfNoise = t => selfNoise.some(w => t >= w[0] && t <= w[1]);
+
+function strike(c, out) {
+  const t = c.currentTime + 0.05, close = Math.random() < 0.4, dur = rnd(5, 11);
+  const s = c.createBufferSource(); s.buffer = noiseBuf('brown');
+  const lp = filt(c, 'lowpass', close ? 650 : rnd(200, 360)), g = c.createGain();
+  const atk = close ? 0.03 : rnd(0.3, 1.1);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(close ? 1.5 : 1, t + atk);
+  let tt = t + atk; for (let i = 0; i < 3; i++) { tt += rnd(0.4, 1.6); g.gain.exponentialRampToValueAtTime(rnd(0.25, 0.8), tt); }
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(lp).connect(g).connect(out); s.start(t, Math.random() * 3); s.stop(t + dur + 0.1);
+  if (close) burst(c, out, t, { f: 2500, type: 'lowpass', Q: 0.7, amp: 0.7, dec: 0.4 });
+  const now = Date.now(); selfNoise.push([now - 500, now + (dur + 1.5) * 1000]);
+  while (selfNoise.length > 20) selfNoise.shift();
+}
+
+const I = { // 24×24 line icons
+  rain: 'M7 15a4 4 0 0 1 .5-8 5 5 0 0 1 9.5 1.5A3.5 3.5 0 0 1 17 15H7zM8.5 18l-1 2.5M12.5 18l-1 2.5M16.5 18l-1 2.5',
+  heavy: 'M7 14a4 4 0 0 1 .5-8 5 5 0 0 1 9.5 1.5A3.5 3.5 0 0 1 17 14H7zM7 17l-1.5 4M10.5 17 9 21M14 17l-1.5 4M17.5 17 16 21',
+  window: 'M4 3h16v18H4zM12 3v18M4 12h16M8 6v2M16 15v2M7.5 15v1.2M16.5 6.5v1',
+  thunder: 'M7 13a4 4 0 0 1 .5-8 5 5 0 0 1 9.5 1.5A3.5 3.5 0 0 1 17 13M13 11l-3 5h4l-3 5',
+  wind: 'M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h7',
+  ocean: 'M2 7c2-2 4-2 6 0s4 2 6 0 4-2 6 0M2 12c2-2 4-2 6 0s4 2 6 0 4-2 6 0M2 17c2-2 4-2 6 0s4 2 6 0 4-2 6 0',
+  stream: 'M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11zM9.5 15a2.5 2.5 0 0 0 2.5 2.5',
+  fire: 'M12 3c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2.5 1.5-4 2.5-5 .3 2 1.3 3 2.5 3-1-3 0-6 0-8z',
+  crickets: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5zM17 3v3M15.5 4.5h3',
+  white: 'M3 12h2l2-6 3 12 3-14 3 16 2-8h3',
+  pink: 'M3 12c1.5-4 3-4 4.5 0s3 4 4.5 0 3-4 4.5 0 3 4 4.5 0',
+  brown: 'M3 13c3-5 6-5 9 0s6 5 9 0',
+  fan: 'M12 12m-1.5 0a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M12 10.5c0-4 1-7 4-7 2 0 2 3 0 5M13.5 12.5c3.5 2 5.5 4.5 4 7-1 1.7-3.5 0-4-2.5M10.5 12.5c-3.5 2-6.5 2.5-7.5 0-.7-1.8 1.8-3 4.5-2.5',
+  moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
+  note: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-3-3 3 3 0 0 1 3 3zM20 16a3 3 0 1 1-3-3 3 3 0 0 1 3 3z',
+  cal: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4',
+  chart: 'M4 20h16M7 16v-5M12 16V6M17 16v-8',
+  sliders: 'M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1M15 6a2 2 0 1 0 0 .01M9 12a2 2 0 1 0 0 .01M17 18a2 2 0 1 0 0 .01',
+  play: 'M7 4.5v15l13-7.5z', pause: 'M7 4h4v16H7zM14 4h4v16h-4z'
+};
+const icon = (n, fill) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="${fill ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="${fill ? 0 : 1.6}" stroke-linecap="round" stroke-linejoin="round"><path d="${I[n]}"/></svg>`;
+
+const SOUNDS = [
+  { id: 'rain', name: 'Дождь', cat: 'rain', build(c, o, k) {
+    chain(k.noise('pink'), filt(c, 'highpass', 400), filt(c, 'lowpass', 7000), gn(c, 0.55), o);
+    chain(k.noise('white'), filt(c, 'bandpass', 4000, 0.6), gn(c, 0.1), o);
+    k.poisson(() => 14, t => burst(c, o, t, { f: rnd(1800, 5800), amp: rnd(0.05, 0.17), dec: rnd(0.03, 0.06) }));
+  } },
+  { id: 'heavy', name: 'Ливень', cat: 'rain', build(c, o, k) {
+    chain(k.noise('brown'), filt(c, 'lowpass', 500), gn(c, 0.7), o);
+    chain(k.noise('white'), filt(c, 'lowpass', 3000), gn(c, 0.35), o);
+    chain(k.noise('pink'), filt(c, 'highpass', 1000), gn(c, 0.3), o);
+    k.poisson(() => 35, t => burst(c, o, t, { f: rnd(1200, 5000), amp: rnd(0.03, 0.1), dec: rnd(0.02, 0.05) }));
+  } },
+  { id: 'window', name: 'Дождь в окно', cat: 'rain', build(c, o, k) {
+    chain(k.noise('pink'), filt(c, 'lowpass', 900), gn(c, 0.5), o);
+    chain(k.noise('brown'), filt(c, 'lowpass', 300), gn(c, 0.3), o);
+    k.poisson(() => 6, t => burst(c, o, t, { f: rnd(700, 2300), Q: 4, amp: rnd(0.2, 0.45), dec: rnd(0.06, 0.12) }));
+  } },
+  { id: 'thunder', name: 'Гром', cat: 'rain', build(c, o, k) {
+    let next = performance.now() + rnd(4, 12) * 1000;
+    k.every(500, () => { if (performance.now() < next) return; next = performance.now() + rnd(18, 55) * 1000; strike(c, o); });
+  } },
+  { id: 'wind', name: 'Ветер', cat: 'nature', build(c, o, k) {
+    const bp = filt(c, 'bandpass', 500, 0.9), amp = gn(c, 0.5);
+    chain(k.noise('pink'), bp, amp, o);
+    chain(k.osc(0.06), gn(c, 250), bp.frequency);
+    chain(k.osc(0.13), gn(c, 0.3), amp.gain);
+    chain(k.noise('brown'), filt(c, 'lowpass', 250), gn(c, 0.35), o);
+  } },
+  { id: 'ocean', name: 'Океан', cat: 'nature', build(c, o, k) {
+    const wg = gn(c, 0.2);
+    chain(k.noise('brown'), filt(c, 'lowpass', 900), gn(c, 0.9), wg);
+    chain(k.noise('pink'), filt(c, 'lowpass', 2500), gn(c, 0.35), wg);
+    wg.connect(o);
+    let next = c.currentTime;
+    k.every(500, () => { if (next < c.currentTime) next = c.currentTime; while (next < c.currentTime + 2) { const p = rnd(7, 12); wg.gain.setTargetAtTime(rnd(0.7, 1.2), next, p * 0.18); wg.gain.setTargetAtTime(0.12, next + p * 0.45, p * 0.2); next += p; } });
+  } },
+  { id: 'stream', name: 'Ручей', cat: 'nature', build(c, o, k) {
+    const g1 = gn(c, 0.35), g2 = gn(c, 0.4);
+    chain(k.noise('white'), filt(c, 'bandpass', 2200, 0.5), g1, o);
+    chain(k.noise('pink'), filt(c, 'bandpass', 700, 0.6), g2, o);
+    k.every(120, () => { const t = c.currentTime; g1.gain.setTargetAtTime(rnd(0.22, 0.45), t, 0.06); g2.gain.setTargetAtTime(rnd(0.28, 0.5), t, 0.08); });
+    k.poisson(() => 6, t => { const os = c.createOscillator(), g = c.createGain(), f0 = rnd(400, 1300);
+      os.frequency.setValueAtTime(f0, t); os.frequency.exponentialRampToValueAtTime(f0 * rnd(1.6, 2.6), t + 0.04);
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(rnd(0.03, 0.08), t + 0.005); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+      os.connect(g).connect(o); os.start(t); os.stop(t + 0.08); });
+  } },
+  { id: 'fire', name: 'Костёр', cat: 'nature', build(c, o, k) {
+    chain(k.noise('brown'), filt(c, 'lowpass', 180), gn(c, 0.7), o);
+    const hiss = gn(c, 0.05); chain(k.noise('pink'), filt(c, 'bandpass', 1200, 0.8), hiss, o);
+    k.every(300, () => hiss.gain.setTargetAtTime(rnd(0.03, 0.09), c.currentTime, 0.2));
+    k.poisson(() => rnd(4, 12), t => { const n = Math.random() < 0.25 ? 2 + (Math.random() * 4 | 0) : 1;
+      for (let i = 0; i < n; i++) burst(c, o, t + i * rnd(0.01, 0.05), { f: rnd(1200, 3700), type: 'highpass', Q: 0.7, amp: rnd(0.1, 0.45), dec: rnd(0.004, 0.016) }); });
+  } },
+  { id: 'crickets', name: 'Сверчки', cat: 'nature', build(c, o, k) {
+    for (const [f, pan, per] of [[4300, -0.5, 0.85], [4700, 0.6, 1.1]]) {
+      const g = gn(c, 0); chain(k.osc(f), g, panner(c, pan), o);
+      k.loop(() => per * rnd(0.85, 1.15) + (Math.random() < 0.1 ? rnd(1.5, 3.5) : 0), t => {
+        const n = 3 + (Math.random() * 2 | 0);
+        for (let i = 0; i < n; i++) { const s = t + i * 0.035; g.gain.setValueAtTime(0, s); g.gain.linearRampToValueAtTime(0.05, s + 0.004); g.gain.linearRampToValueAtTime(0, s + 0.022); }
+      });
+    }
+    chain(k.noise('pink'), filt(c, 'lowpass', 600), gn(c, 0.08), o);
+  } },
+  { id: 'white', name: 'Белый шум', cat: 'noise', build(c, o, k) { chain(k.noise('white'), filt(c, 'lowpass', 9000), gn(c, 0.45), o); } },
+  { id: 'pink', name: 'Розовый шум', cat: 'noise', build(c, o, k) { chain(k.noise('pink'), gn(c, 0.6), o); } },
+  { id: 'brown', name: 'Коричневый шум', cat: 'noise', build(c, o, k) { chain(k.noise('brown'), gn(c, 0.8), o); } },
+  { id: 'fan', name: 'Вентилятор', cat: 'noise', build(c, o, k) {
+    chain(k.noise('brown'), filt(c, 'lowpass', 700), gn(c, 0.8), o);
+    const g = gn(c, 0.3); chain(k.noise('pink'), filt(c, 'bandpass', 180, 3), g, o);
+    chain(k.osc(0.4), gn(c, 0.06), g.gain);
+  } },
+];
+const SOUND = Object.fromEntries(SOUNDS.map(s => [s.id, s]));
+const CATS = [['all', 'Все'], ['rain', 'Дождь и гроза'], ['nature', 'Природа'], ['noise', 'Шумы']];
+const PRESETS = [
+  { name: 'Гроза', mix: { rain: .7, thunder: .6, wind: .3 } },
+  { name: 'Ливень в окне', mix: { window: .8, heavy: .35 } },
+  { name: 'Дождь без грома', mix: { rain: .7, wind: .25 } },
+  { name: 'Океан', mix: { ocean: .8, wind: .2 } },
+  { name: 'Костёр', mix: { fire: .8, crickets: .35 } },
+  { name: 'Ручей', mix: { stream: .7, crickets: .3 } },
+  { name: 'Коричневый шум', mix: { brown: .7 } },
+];
+const volCurve = v => v * v * 1.2;
+
+/* ================= mixer ================= */
+const Mixer = {
+  layers: new Map(),
+  state: LS.get('mix', { rain: { on: true, vol: .7 }, thunder: { on: true, vol: .5 } }),
+  playing: false, timerEnd: 0, fadeT: null,
+  save() { LS.set('mix', this.state); },
+  activeIds() { return SOUNDS.filter(s => this.state[s.id]?.on).map(s => s.id); },
+  play() {
+    if (!this.activeIds().length) { toast('Выберите хотя бы один звук'); return; }
+    const c = actx(); keepAlive(); clearTimeout(this.fadeT);
+    const g = AE.master.gain; g.cancelScheduledValues(c.currentTime); g.setValueAtTime(Math.max(g.value, 0.0001), c.currentTime); g.linearRampToValueAtTime(1, c.currentTime + 1);
+    this.playing = true;
+    this.activeIds().forEach(id => this.startLayer(id));
+    this.setTimer(settings.timer);
+    renderMix();
+  },
+  startLayer(id) {
+    if (this.layers.has(id)) return;
+    const c = actx(), g = c.createGain(); g.gain.value = 0; g.connect(AE.master);
+    const k = kit(c); SOUND[id].build(c, g, k);
+    g.gain.setTargetAtTime(volCurve(this.state[id].vol), c.currentTime, 0.4);
+    this.layers.set(id, { g, k });
+  },
+  stopLayer(id) {
+    const L = this.layers.get(id); if (!L) return;
+    this.layers.delete(id);
+    L.g.gain.setTargetAtTime(0, actx().currentTime, 0.25);
+    setTimeout(() => { L.k.stop(); L.g.disconnect(); }, 1500);
+  },
+  toggle(id) {
+    const s = this.state[id] || (this.state[id] = { on: false, vol: 0.6 });
+    s.on = !s.on; this.save();
+    if (this.playing) { s.on ? this.startLayer(id) : this.stopLayer(id); if (!this.activeIds().length) this.stop(); }
+    else if (s.on) this.play();
+    renderMix();
+  },
+  setVol(id, v) { this.state[id].vol = v; this.save(); const L = this.layers.get(id); if (L) L.g.gain.setTargetAtTime(volCurve(v), actx().currentTime, 0.05); },
+  apply(mix) {
+    for (const id of Object.keys(this.state)) this.state[id].on = false;
+    for (const [id, v] of Object.entries(mix)) if (SOUND[id]) this.state[id] = { on: true, vol: v };
+    this.save();
+    if (this.playing) { for (const id of [...this.layers.keys()]) if (!this.state[id].on) this.stopLayer(id); this.activeIds().forEach(id => this.startLayer(id)); }
+    else this.play();
+    renderMix();
+  },
+  stop() { clearTimeout(this.fadeT); for (const id of [...this.layers.keys()]) this.stopLayer(id); this.playing = false; this.timerEnd = 0; renderMix(); },
+  fadeStop(sec) {
+    const c = actx(), g = AE.master.gain;
+    g.cancelScheduledValues(c.currentTime); g.setValueAtTime(Math.max(g.value, 0.0001), c.currentTime); g.linearRampToValueAtTime(0.0001, c.currentTime + sec);
+    clearTimeout(this.fadeT); this.fadeT = setTimeout(() => this.stop(), sec * 1000 + 100);
+  },
+  setTimer(min) { this.timerEnd = this.playing && min ? Date.now() + min * 60000 : 0; },
+  tick() { if (this.playing && this.timerEnd && Date.now() >= this.timerEnd) { this.timerEnd = 0; this.fadeStop(25); } }
+};
+
+/* ================= alarm sounds ================= */
+function tone(c, out, t, f, dur, type = 'sine', amp = 0.3) {
+  const o = c.createOscillator(), g = c.createGain(); o.type = type; o.frequency.value = f;
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(amp, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.05);
+}
+const PENTA = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66];
+const ALARMS = {
+  dawn: { name: 'Рассвет', build(c, o, k) { const pat = [0, 2, 4, 2, 1, 3, 5, 3]; k.loop(0.38, (t, i) => { tone(c, o, t, PENTA[pat[i % 8]], 0.9, 'triangle', 0.22); if (i % 8 === 0) tone(c, o, t, 130.81, 2.8, 'sine', 0.18); }); } },
+  bells: { name: 'Колокольчики', build(c, o, k) { k.loop(1.1, t => { const f = PENTA[Math.random() * PENTA.length | 0]; [[1, 1, 3.5], [2.76, .5, 2], [5.4, .25, 1.2], [8.93, .12, .7]].forEach(([r, a, d]) => tone(c, o, t, f * r, d, 'sine', 0.22 * a)); }); } },
+  birds: { name: 'Птицы', build(c, o, k) { k.loop(() => rnd(0.12, 0.6), t => { const os = c.createOscillator(), g = c.createGain(), f = rnd(2400, 3600);
+    os.frequency.setValueAtTime(f, t); os.frequency.exponentialRampToValueAtTime(f * rnd(1.2, 1.7), t + 0.07);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
+    os.connect(g).connect(o); os.start(t); os.stop(t + 0.1); }); } },
+  classic: { name: 'Классический', build(c, o, k) { k.loop(0.18, (t, i) => { if (i % 10 < 4) tone(c, o, t, 880, 0.12, 'square', 0.1); }); } },
+};
+const Alarm = {
+  g: null, k: null, t: null,
+  start(kind, rampSec = 45) {
+    this.stop(true);
+    const c = actx(); keepAlive();
+    const g = c.createGain(); g.gain.setValueAtTime(0.03, c.currentTime); g.gain.exponentialRampToValueAtTime(1, c.currentTime + rampSec);
+    g.connect(c.destination); // bypasses the mix master so a faded-out mix can't silence the alarm
+    const k = kit(c); (ALARMS[kind] || ALARMS.dawn).build(c, g, k);
+    this.g = g; this.k = k;
+  },
+  stop(now) {
+    clearTimeout(this.t);
+    if (!this.k) return;
+    const g = this.g, k = this.k; this.g = this.k = null;
+    g.gain.cancelScheduledValues(actx().currentTime); g.gain.setTargetAtTime(0, actx().currentTime, 0.05);
+    setTimeout(() => { k.stop(); g.disconnect(); }, now ? 200 : 500);
+  },
+  preview(kind) { this.start(kind, 1.5); this.t = setTimeout(() => this.stop(), 5000); }
+};
+
+/* ================= WAV ================= */
+function wavBytes(f32, sr) {
+  const n = f32.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  const out = new Int16Array(buf, 44, n);
+  for (let i = 0; i < n; i++) { const s = Math.max(-1, Math.min(1, f32[i])); out[i] = s < 0 ? s * 32768 : s * 32767; }
+  return buf;
+}
+
+/* ================= sound event detector ================= */
+const SR_OUT = 16000;
+const SENS = { low: 16, mid: 11, high: 7 };
+const TYPES = {
+  talk: { name: 'Разговоры', c: 'var(--talk)' },
+  snore: { name: 'Храп', c: 'var(--snore)' },
+  cough: { name: 'Кашель и смех', c: 'var(--cough)' },
+  other: { name: 'Другое', c: 'var(--other)' },
+};
+class Detector {
+  constructor(sr, an, frameLen, onEvent) {
+    this.an = an; this.spec = new Float32Array(an.frequencyBinCount);
+    this.ratio = sr / SR_OUT; this.pos = 0; this.frameDur = frameLen / sr;
+    const hz = sr / an.fftSize; this.b = [60, 400, 3000, 8000].map(f => Math.min(an.frequencyBinCount, Math.round(f / hz)));
+    this.floor = null; this.calib = []; this.pre = []; this.preLen = 0; this.active = null; this.hot = 0;
+    this.recent = []; this.levelMax = 0; this.actFrames = 0; this.lastLow = 0; this.paused = false; this.onEvent = onEvent;
+  }
+  get off() { return SENS[settings.sens] || 11; }
+  resample(x) {
+    const r = this.ratio, out = new Float32Array(Math.max(0, Math.ceil((x.length - this.pos) / r)));
+    let p = this.pos, j = 0;
+    while (p < x.length && j < out.length) { const i = p | 0, f = p - i, a = x[i], b = i + 1 < x.length ? x[i + 1] : a; out[j++] = a + (b - a) * f; p += r; }
+    this.pos = p - x.length; return j === out.length ? out : out.slice(0, j);
+  }
+  pushPre(pcm) { this.pre.push(pcm); this.preLen += pcm.length; while (this.preLen - this.pre[0].length > SR_OUT * 1.5) this.preLen -= this.pre.shift().length; }
+  adapt(db, k) { this.floor += (db - this.floor) * k; }
+  process(x) {
+    if (this.paused) return;
+    const now = Date.now();
+    let s = 0; for (let i = 0; i < x.length; i++) s += x[i] * x[i];
+    const db = 10 * Math.log10(s / x.length + 1e-12);
+    const pcm = this.resample(x);
+    this.an.getFloatFrequencyData(this.spec);
+    const band = (a, b) => { let e = 0; for (let i = a; i < b; i++) e += 10 ** (this.spec[i] / 10); return e; };
+    const low = band(this.b[0], this.b[1]), mid = band(this.b[1], this.b[2]), high = band(this.b[2], this.b[3]), tot = low + mid + high + 1e-20;
+    const fr = { db, low: low / tot, mid: mid / tot, high: high / tot };
+    if (this.floor == null) { // first 4 s: learn the room's background level
+      this.calib.push(db); this.pushPre(pcm);
+      if (this.calib.length * this.frameDur >= 4) this.floor = median(this.calib);
+      return;
+    }
+    const own = isSelfNoise(now), rel = db - this.floor;
+    if (rel > this.levelMax) this.levelMax = rel;
+    if (rel > 6 && !own) { this.actFrames++; this.recent.push(now); }
+    const thr = this.floor + this.off;
+    if (!this.active) {
+      this.pushPre(pcm);
+      if (db > thr + (own ? 10 : 0)) { if (++this.hot >= 2) this.begin(now); }
+      else { this.hot = 0; this.adapt(db, db < this.floor ? 0.03 : 0.003); }
+    } else {
+      const a = this.active; a.chunks.push(pcm); a.len += pcm.length; a.frames.push(fr); if (own) a.own = true;
+      this.adapt(db, 0.0008); // slow drift so a new constant noise (fan, rain) is eventually ignored
+      a.quiet = db > thr - 3 ? 0 : a.quiet + this.frameDur;
+      const dur = (now - a.t0) / 1000;
+      if (a.quiet >= 1.5) this.finish(false); else if (dur >= 30) this.finish(true);
+    }
+  }
+  begin(now) { this.active = { t0: now, chunks: this.pre, len: this.preLen, frames: [], quiet: 0, own: false }; this.pre = []; this.preLen = 0; }
+  finish(cont) {
+    const a = this.active; this.active = null; this.hot = 0;
+    if (cont) this.begin(Date.now());
+    const fr = a.frames, eff = Math.max(0, fr.length * this.frameDur - a.quiet);
+    if (eff < 0.25) return;
+    const dbs = fr.map(f => f.db), cut = this.floor + this.off - 3;
+    const loud = fr.filter(f => f.db > cut); if (!loud.length) return; // judge the sound itself, not the quiet tail
+    const ldb = loud.map(f => f.db), sd = std(ldb);
+    if (eff >= 10 && sd < 2.5) { this.floor = median(dbs); return; } // steady background, not an event
+    const lowR = avg(loud.map(f => f.low)), midR = avg(loud.map(f => f.mid)), highR = avg(loud.map(f => f.high));
+    const peak = Math.max(...dbs) - this.floor, onset = Math.max(...dbs.slice(0, 3)) - this.floor;
+    if (a.own && lowR > 0.5) return; // rumble during our own thunder
+    if (this.dbg) this.dbg({ eff, lowR, midR, highR, onset, sd, peak, own: a.own });
+    let type;
+    if (eff < 1.5 && onset >= this.off + 6 && highR > 0.12 && lowR < 0.6) type = 'cough';
+    else if (lowR >= 0.55 && midR < 0.42 && (lowR > 0.65 || a.t0 - this.lastLow < 12000)) type = 'snore';
+    else if (midR >= 0.4 && eff >= 0.8 && sd >= 3) type = 'talk';
+    else type = 'other';
+    if (lowR >= 0.5) this.lastLow = a.t0;
+    // merge chunks, drop the silent tail, normalise so quiet mumbling is audible
+    let pcm = new Float32Array(a.len), o = 0; for (const ch of a.chunks) { pcm.set(ch, o); o += ch.length; }
+    pcm = pcm.subarray(0, Math.max(1, pcm.length - Math.floor(Math.max(0, a.quiet - 0.5) * SR_OUT)));
+    let pk = 0; for (let i = 0; i < pcm.length; i++) pk = Math.max(pk, Math.abs(pcm[i]));
+    const gain = Math.min(8, 0.7 / (pk || 1)); for (let i = 0; i < pcm.length; i++) pcm[i] *= gain;
+    this.onEvent({ t: a.t0, dur: eff, type, peak, pcm });
+  }
+  flush() { if (this.active) this.finish(false); }
+}
+function peaksOf(pcm, n = 40) {
+  const out = [], step = Math.max(1, Math.floor(pcm.length / n));
+  for (let i = 0; i < n; i++) { let m = 0; for (let j = i * step; j < Math.min(pcm.length, (i + 1) * step); j++) m = Math.max(m, Math.abs(pcm[j])); out.push(m); }
+  const mx = Math.max(...out) || 1; return out.map(v => Math.round(Math.max(0.08, v / mx) * 100) / 100);
+}
+
+/* ================= night session ================= */
+const MAX_CLIPS = 120;
+const Night = { active: false, s: null, mic: null, det: null, wl: null, wlOk: false, motionOk: false, motionSeen: false, motion: { last: null, hist: [], count: 0, lastT: 0 },
+  ringing: false, timers: [], ticks: 0, lastTick: 0, hiddenAt: 0, storageFull: false, micLost: false };
+
+function nextWake(hhmm) { const [h, m] = hhmm.split(':').map(Number); const d = new Date(); d.setHours(h, m, 0, 0); if (d.getTime() <= Date.now() + 60000) d.setDate(d.getDate() + 1); return d.getTime(); }
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity || e.acceleration; if (!a || a.x == null) return;
+  Night.motionSeen = true;
+  const M = Night.motion, m = Math.hypot(a.x, a.y, a.z), now = Date.now();
+  if (M.last != null && Math.abs(m - M.last) > 0.25) { M.count++; if (now - M.lastT > 500) { M.hist.push(now); M.lastT = now; } }
+  M.last = m;
+}
+function requestMotion() {
+  if (typeof DeviceMotionEvent === 'undefined') return Promise.resolve(false);
+  const add = () => { window.addEventListener('devicemotion', onMotion); return true; };
+  if (typeof DeviceMotionEvent.requestPermission === 'function')
+    return DeviceMotionEvent.requestPermission().then(r => r === 'granted' ? add() : false).catch(() => false);
+  return Promise.resolve(add());
+}
+async function lockScreen() {
+  if (!('wakeLock' in navigator)) { Night.wlOk = false; return; }
+  try { Night.wl = await navigator.wakeLock.request('screen'); Night.wlOk = true; Night.wl.addEventListener('release', () => { Night.wlOk = false; if (Night.active) updateNight(); }); }
+  catch { Night.wlOk = false; }
+}
+
+async function startSleep() {
+  if (Night.active) return;
+  actx(); keepAlive();
+  const motionP = requestMotion(); // iOS: must be requested straight from the tap
+  const alarmOn = settings.alarmOn, smart = alarmOn && settings.smart;
+  let stream = null;
+  if (settings.record || smart) {
+    if (!navigator.mediaDevices?.getUserMedia) toast(window.isSecureContext ? 'Браузер не даёт доступ к микрофону' : 'Микрофон работает только по https', 4000);
+    else {
+      try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false } }); }
+      catch { toast('Нет доступа к микрофону — запись звуков выключена', 4000); }
+    }
+  }
+  Night.motionOk = await motionP; Night.motionSeen = false;
+  setAudioSession(stream ? 'play-and-record' : 'playback');
+  navigator.storage?.persist?.().catch(() => {});
+  const now = Date.now(), wakeAt = alarmOn ? nextWake(settings.wake) : 0;
+  const windowStart = smart ? Math.min(wakeAt, Math.max(wakeAt - settings.window * 60000, now + 15 * 60000)) : wakeAt;
+  Night.s = { id: 's' + now, start: now, end: null, lastSave: now, alarmOn, smart, wakeAt, windowStart, plannedWake: wakeAt,
+    events: [], epochs: [], gaps: [], snoozes: 0, flags: { mic: !!stream, record: settings.record && !!stream } };
+  Object.assign(Night, { active: true, ringing: false, storageFull: false, micLost: false, lastTick: now, hiddenAt: 0, motion: { last: null, hist: [], count: 0, lastT: 0 } });
+  try { await Store.put('sessions', Night.s); } catch {}
+  if (stream) startMic(stream);
+  await lockScreen();
+  if (Mixer.activeIds().length) Mixer.play();
+  Night.timers.push(setInterval(pushEpoch, 30000), setInterval(saveNight, 60000));
+  $('#night').hidden = false; $('#sleeping-pill').hidden = true; wakeUi(); updateNight();
+}
+function startMic(stream) {
+  const c = actx(), src = c.createMediaStreamSource(stream), an = c.createAnalyser();
+  an.fftSize = 2048; an.smoothingTimeConstant = 0;
+  const lp = filt(c, 'lowpass', 7000), sp = c.createScriptProcessor(4096, 1, 1), mute = gn(c, 0);
+  src.connect(an); src.connect(lp); lp.connect(sp); sp.connect(mute); mute.connect(c.destination);
+  const det = new Detector(c.sampleRate, an, 4096, onSoundEvent);
+  sp.onaudioprocess = e => det.process(e.inputBuffer.getChannelData(0));
+  stream.getAudioTracks().forEach(t => t.onended = () => { Night.micLost = true; updateNight(); });
+  Night.mic = { stream, src, an, lp, sp, mute }; Night.det = det;
+}
+function stopMic() {
+  const m = Night.mic; if (!m) return;
+  Night.det?.flush();
+  m.sp.onaudioprocess = null;
+  try { m.src.disconnect(); m.sp.disconnect(); m.mute.disconnect(); m.lp.disconnect(); } catch {}
+  m.stream.getTracks().forEach(t => t.stop());
+  Night.mic = null; Night.det = null;
+}
+async function onSoundEvent(ev) {
+  const s = Night.s; if (!s) return;
+  const meta = { id: 'e' + ev.t + Math.random().toString(36).slice(2, 6), t: ev.t, dur: Math.round(ev.dur * 10) / 10, type: ev.type, peak: Math.round(ev.peak), peaks: peaksOf(ev.pcm), clip: null };
+  s.events.push(meta);
+  let save = s.flags.record && settings.save[ev.type] && !Night.storageFull;
+  if (save) {
+    const saved = s.events.filter(e => e.clip);
+    if (saved.length >= MAX_CLIPS) { // keep the loudest clips only
+      const q = saved.reduce((a, b) => a.peak <= b.peak ? a : b);
+      if (meta.peak <= q.peak) save = false; else { Store.del('clips', q.clip).catch(() => {}); q.clip = null; }
+    }
+  }
+  if (save) {
+    try { await Store.put('clips', { id: meta.id, sessionId: s.id, buf: wavBytes(ev.pcm, SR_OUT) }); meta.clip = meta.id; }
+    catch { Night.storageFull = true; }
+  }
+  updateNight();
+}
+function pushEpoch() {
+  const s = Night.s, d = Night.det; if (!s) return;
+  s.epochs.push({ t: Date.now(), lvl: d ? Math.round(Math.max(0, d.levelMax)) : 0, act: d ? d.actFrames : 0, mov: Night.motion.count });
+  if (d) { d.levelMax = 0; d.actFrames = 0; } Night.motion.count = 0;
+}
+async function saveNight() { if (!Night.s) return; Night.s.lastSave = Date.now(); try { await Store.put('sessions', Night.s); } catch {} }
+
+function nightTick() {
+  const now = Date.now(), s = Night.s;
+  if (Night.lastTick && now - Night.lastTick > 15000) s.gaps.push([Night.lastTick, now]); // page was frozen (screen locked / app hidden)
+  Night.lastTick = now;
+  const cut = now - 120000; Night.motion.hist = Night.motion.hist.filter(t => t > cut); if (Night.det) Night.det.recent = Night.det.recent.filter(t => t > cut);
+  if (++Night.ticks % 5 === 0) updateNight();
+  if (Night.ticks % 60 === 0) $('#n-clock').style.transform = `translate(${rnd(-14, 14).toFixed(0)}px,${rnd(-10, 10).toFixed(0)}px)`;
+  if (!s.alarmOn || Night.ringing) return;
+  if (now >= s.wakeAt) return ring(now - s.wakeAt > 120000 ? 'late' : 'time');
+  if (s.smart && now >= s.windowStart) {
+    const since = now - 60000;
+    const act = Night.det ? Night.det.recent.filter(t => t > since).length : 0;
+    const mov = Night.motion.hist.filter(t => t > since).length;
+    if (mov >= 6 || act >= 12) ring('smart');
+  }
+}
+function ring(reason) {
+  const s = Night.s; Night.ringing = true;
+  if (Night.det) Night.det.paused = true;
+  if (Mixer.playing) Mixer.fadeStop(4);
+  Alarm.start(settings.alarmSound);
+  try { navigator.vibrate?.([600, 400, 600, 400, 600]); } catch {}
+  if (!s.wokeAt) { s.wokeAt = Date.now(); s.wakeReason = reason; }
+  $('#r-time').textContent = fmtClock(Date.now());
+  $('#r-why').textContent = reason === 'smart' ? `Вы ворочались — лёгкая фаза сна. Будильник стоял на ${fmtClock(s.wakeAt)}.`
+    : reason === 'late' ? 'Будильник опоздал: приложение было свёрнуто или экран гас.' : '';
+  $('#r-snooze').textContent = `Отложить на ${settings.snooze} мин`;
+  $('#ring').hidden = false; $('#night').hidden = true;
+  saveNight();
+}
+function snooze() {
+  const s = Night.s; Alarm.stop();
+  Night.ringing = false; s.snoozes++; s.smart = false; s.wakeAt = Date.now() + settings.snooze * 60000;
+  if (Night.det) Night.det.paused = false;
+  $('#ring').hidden = true; $('#night').hidden = false; updateNight(); saveNight();
+}
+async function endSleep() {
+  const s = Night.s; if (!s) return;
+  Night.active = false; Night.ringing = false;
+  Night.timers.forEach(clearInterval); Night.timers = [];
+  Alarm.stop(); if (Mixer.playing) Mixer.stop();
+  stopMic(); pushEpoch();
+  window.removeEventListener('devicemotion', onMotion);
+  try { await Night.wl?.release(); } catch {}
+  Night.wl = null; setAudioSession('auto');
+  s.end = Date.now();
+  s.counts = {}; for (const e of s.events) s.counts[e.type] = (s.counts[e.type] || 0) + 1;
+  s.snoreSec = s.events.filter(e => e.type === 'snore').reduce((a, e) => a + e.dur, 0);
+  $('#ring').hidden = true; $('#night').hidden = true; $('#sleeping-pill').hidden = true;
+  Night.s = null;
+  if (s.end - s.start < 60000 && !s.events.length) { await Store.delSession(s.id).catch(() => {}); toast('Сон короче минуты — не сохранён'); return; }
+  try { await Store.put('sessions', s); } catch { toast('Не удалось сохранить ночь — память переполнена', 4000); }
+  jSel = dayKey(s.end); go('journal');
+}
+function updateNight() {
+  if (!Night.active) return;
+  const s = Night.s;
+  $('#n-clock').textContent = fmtClock(Date.now());
+  $('#n-alarm').textContent = !s.alarmOn ? 'Без будильника' : (s.smart && s.windowStart < s.wakeAt ? `Будильник ${fmtClock(s.windowStart)}–${fmtClock(s.wakeAt)}` : `Будильник ${fmtClock(s.wakeAt)}`) + (s.snoozes ? ` · отложен ×${s.snoozes}` : '');
+  const n = s.events.length;
+  $('#n-events').textContent = s.flags.mic ? (Night.det?.floor == null ? 'Настраиваю микрофон…' : `Звуков за ночь: ${n}`) : 'Микрофон выключен';
+  const chips = [
+    [s.flags.mic && !Night.micLost, 'Микрофон'],
+    [Night.motionOk, 'Датчик движения'],
+    [Night.wlOk, 'Экран не гаснет'],
+  ];
+  $('#n-chips').innerHTML = chips.map(([ok, t]) => `<span class="n-chip ${ok ? 'ok' : 'bad'}">${t}</span>`).join('');
+  const warn = [];
+  if (!Night.wlOk) warn.push('Экран может погаснуть, и тогда будильник не сработает. Поставьте Автоблокировку на «Никогда».');
+  if (Night.micLost) warn.push('Микрофон отключился (звонок или другое приложение).');
+  if (Night.storageFull) warn.push('Память переполнена — новые записи не сохраняются.');
+  if (AE.ctx && AE.ctx.state !== 'running') warn.push('Звук приостановлен системой — коснитесь экрана.');
+  if (s.alarmOn && s.smart && !Night.motionOk && !s.flags.mic) warn.push('Нет ни микрофона, ни датчика движения — будильник сработает ровно в срок.');
+  $('#n-warn').hidden = !warn.length; $('#n-warn').textContent = warn.join(' ');
+  $('#n-mix').textContent = Mixer.playing ? 'Выключить звуки' : 'Включить звуки';
+}
+// dim the night screen after 15 s without touches; drift the clock to avoid OLED burn-in
+let dimT;
+function wakeUi() { const n = $('#night'); n.classList.remove('dim'); clearTimeout(dimT); dimT = setTimeout(() => n.classList.add('dim'), 15000); if (AE.ctx && AE.ctx.state !== 'running') AE.ctx.resume().catch(() => {}); }
+
+/* ================= UI: navigation ================= */
+const VIEWS = [['sleep', 'Сон', 'moon'], ['sounds', 'Звуки', 'note'], ['journal', 'Журнал', 'cal'], ['stats', 'Статистика', 'chart'], ['settings', 'Настройки', 'sliders']];
+let current = 'sleep';
+function go(v) {
+  if (!VIEWS.some(x => x[0] === v)) v = 'sleep';
+  current = v;
+  for (const [id, name] of VIEWS) { $('#v-' + id).hidden = id !== v; if (id === v) $('#title').textContent = name; }
+  document.querySelectorAll('#tabbar button').forEach(b => b.setAttribute('aria-current', b.dataset.v === v ? 'page' : 'false'));
+  if (location.hash !== '#' + v) history.replaceState(null, '', '#' + v);
+  $('#top-sub').textContent = '';
+  if (v === 'sleep') renderSleep(); if (v === 'sounds') renderMix(); if (v === 'journal') renderJournal(); if (v === 'stats') renderStats(); if (v === 'settings') renderSettings();
+  if (Night.active) $('#sleeping-pill').hidden = !$('#night').hidden ? true : false;
+  window.scrollTo(0, 0);
+}
+$('#tabbar').innerHTML = VIEWS.map(([id, name, ic]) => `<button data-v="${id}">${icon(ic)}<span>${name}</span></button>`).join('');
+$('#tabbar').addEventListener('click', e => { const b = e.target.closest('button'); if (b) go(b.dataset.v); });
+document.addEventListener('click', e => { const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go); });
+window.addEventListener('hashchange', () => go(location.hash.slice(1)));
+
+function chips(el, opts, cur, pick) {
+  el.innerHTML = opts.map(([v, l]) => `<button class="chip" type="button" data-v="${esc(v)}" aria-pressed="${String(v) === String(cur)}">${esc(l)}</button>`).join('');
+  el.onclick = e => { const b = e.target.closest('.chip'); if (!b) return; pick(b.dataset.v); };
+}
+
+/* ---------- sleep view ---------- */
+const TIMER_OPTS = [[0, 'Не выключать'], [15, '15 мин'], [30, '30 мин'], [45, '45 мин'], [60, '1 ч'], [90, '1,5 ч']];
+function renderSleep() {
+  $('#wake').value = settings.wake;
+  $('#alarm-on').checked = settings.alarmOn; $('#smart').checked = settings.smart; $('#record').checked = settings.record;
+  $('#smart-row').hidden = $('#window-field').hidden = $('#melody-field').hidden = !settings.alarmOn;
+  $('#window-field').hidden = !settings.alarmOn || !settings.smart;
+  const left = (nextWake(settings.wake) - Date.now()) / 1000;
+  $('#wake-hint').textContent = settings.alarmOn ? `До подъёма ${fmtDur(left)}` + (settings.smart ? ` · разбудит с ${fmtClock(nextWake(settings.wake) - settings.window * 60000)}` : '') : 'Будильник выключен';
+  chips($('#window-chips'), [[10, '10 мин'], [20, '20 мин'], [30, '30 мин'], [45, '45 мин']], settings.window, v => { settings.window = +v; saveSettings(); renderSleep(); });
+  chips($('#alarm-chips'), Object.entries(ALARMS).map(([k, a]) => [k, a.name]), settings.alarmSound, v => { settings.alarmSound = v; saveSettings(); renderSleep(); Alarm.preview(v); });
+  chips($('#timer-chips'), TIMER_OPTS, settings.timer, v => { settings.timer = +v; saveSettings(); Mixer.setTimer(+v); renderSleep(); });
+  const ids = Mixer.activeIds();
+  $('#mix-summary').textContent = ids.length ? ids.map(id => SOUND[id].name).join(' + ') : 'Тишина';
+}
+$('#wake').addEventListener('change', e => { if (e.target.value) { settings.wake = e.target.value; saveSettings(); renderSleep(); } });
+$('#alarm-on').addEventListener('change', e => { settings.alarmOn = e.target.checked; saveSettings(); renderSleep(); });
+$('#smart').addEventListener('change', e => { settings.smart = e.target.checked; saveSettings(); renderSleep(); });
+$('#record').addEventListener('change', e => { settings.record = e.target.checked; saveSettings(); });
+$('#preview').addEventListener('click', () => Alarm.preview(settings.alarmSound));
+$('#start').addEventListener('click', startSleep);
+
+/* ---------- sounds view ---------- */
+let cat = 'all';
+function renderMix() {
+  if (current !== 'sounds' && current !== 'sleep') return;
+  if (current === 'sleep') { renderSleep(); return; }
+  const ids = Mixer.activeIds();
+  $('#now-title').textContent = ids.length ? ids.map(id => SOUND[id].name).join(' + ') : 'Ничего не выбрано';
+  $('#now-sub').textContent = Mixer.playing ? (Mixer.timerEnd ? `Выключится в ${fmtClock(Mixer.timerEnd)}` : 'Играет без таймера') : 'Нажмите на звуки ниже, чтобы собрать микс';
+  $('#play').innerHTML = icon(Mixer.playing ? 'pause' : 'play', true);
+  $('#play').setAttribute('aria-label', Mixer.playing ? 'Пауза' : 'Играть');
+  const box = $('#now-layers');
+  const have = [...box.querySelectorAll('.layer')].map(l => l.dataset.id).join();
+  if (have !== ids.join()) box.innerHTML = ids.map(id => `<div class="layer" data-id="${id}">${icon(id)}<div><div class="nm">${SOUND[id].name}</div><input type="range" min="0" max="1" step="0.01" id="vol-${id}" value="${Mixer.state[id].vol}" aria-label="Громкость: ${SOUND[id].name}"></div><button class="rm" data-rm="${id}" aria-label="Убрать ${SOUND[id].name}">×</button></div>`).join('');
+  chips($('#timer-chips2'), TIMER_OPTS, settings.timer, v => { settings.timer = +v; saveSettings(); Mixer.setTimer(+v); renderMix(); });
+  const user = LS.get('presets', []);
+  $('#preset-chips').innerHTML = [...PRESETS.map((p, i) => `<button class="chip" data-p="b${i}">${esc(p.name)}</button>`), ...user.map((p, i) => `<button class="chip" data-p="u${i}">★ ${esc(p.name)}</button>`)].join('');
+  $('#cat-tabs').innerHTML = CATS.map(([id, n]) => `<button class="tab" role="tab" data-c="${id}" aria-selected="${id === cat}">${n}</button>`).join('');
+  $('#sound-grid').innerHTML = SOUNDS.filter(s => cat === 'all' || s.cat === cat).map(s => `<button class="tile" data-s="${s.id}" aria-pressed="${!!Mixer.state[s.id]?.on}"><span class="ic">${icon(s.id)}</span>${s.name}</button>`).join('');
+}
+$('#play').addEventListener('click', () => Mixer.playing ? Mixer.stop() : Mixer.play());
+$('#sound-grid').addEventListener('click', e => { const t = e.target.closest('.tile'); if (t) Mixer.toggle(t.dataset.s); });
+$('#cat-tabs').addEventListener('click', e => { const t = e.target.closest('.tab'); if (t) { cat = t.dataset.c; renderMix(); } });
+$('#now-layers').addEventListener('input', e => { if (e.target.type === 'range') Mixer.setVol(e.target.id.slice(4), +e.target.value); });
+$('#now-layers').addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) Mixer.toggle(b.dataset.rm); });
+$('#preset-chips').addEventListener('click', e => {
+  const b = e.target.closest('[data-p]'); if (!b) return;
+  const p = b.dataset.p, i = +p.slice(1), list = p[0] === 'b' ? PRESETS : LS.get('presets', []);
+  if (list[i]) { Mixer.apply(list[i].mix); toast('Микс «' + list[i].name + '»'); }
+});
+$('#preset-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const name = $('#preset-name').value.trim(), ids = Mixer.activeIds();
+  if (!name) return toast('Введите название');
+  if (!ids.length) return toast('Сначала выберите звуки');
+  const list = LS.get('presets', []).filter(p => p.name !== name);
+  list.push({ name, mix: Object.fromEntries(ids.map(id => [id, Mixer.state[id].vol])) });
+  LS.set('presets', list.slice(-12)); $('#preset-name').value = ''; toast('Микс сохранён'); renderMix();
+});
+
+/* ---------- journal ---------- */
+let jSel = dayKey(Date.now());
+const shown = new Set();
+let player = null, playingId = null;
+function stopPlayer() { if (player) { player.pause(); URL.revokeObjectURL(player.src); } player = null; const b = document.querySelector('.play.on'); if (b) { b.classList.remove('on'); b.innerHTML = icon('play', true); } playingId = null; }
+async function playClip(id, btn) {
+  if (playingId === id) { stopPlayer(); return; }
+  stopPlayer();
+  const rec = await Store.get('clips', id).catch(() => null);
+  if (!rec) return toast('Запись не найдена');
+  player = new Audio(URL.createObjectURL(new Blob([rec.buf], { type: 'audio/wav' })));
+  player.onended = stopPlayer; playingId = id;
+  btn.classList.add('on'); btn.innerHTML = icon('pause', true);
+  player.play().catch(() => { toast('Не удалось воспроизвести'); stopPlayer(); });
+}
+function weekDays(k) { const d = keyToDate(k), wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() - wd); return Array.from({ length: 7 }, (_, i) => { const x = new Date(d); x.setDate(d.getDate() + i); return dayKey(x.getTime()); }); }
+const WD = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+function wave(peaks, color) { const w = 160, h = 26, bw = w / peaks.length; return `<svg class="wave" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true">${peaks.map((p, i) => { const ph = Math.max(2, p * h); return `<rect x="${(i * bw + bw * 0.2).toFixed(1)}" y="${((h - ph) / 2).toFixed(1)}" width="${(bw * 0.6).toFixed(1)}" height="${ph.toFixed(1)}" rx="1" style="fill:${color}"/>`; }).join('')}</svg>`; }
+function nightGraph(s) {
+  const W = 320, H = 92, top = 16, bot = 74, span = Math.max(1, s.end - s.start), x = t => Math.max(0, Math.min(W, (t - s.start) / span * W));
+  let g = '';
+  for (const [a, b] of s.gaps || []) g += `<rect x="${x(a).toFixed(1)}" y="${top}" width="${Math.max(1, x(b) - x(a)).toFixed(1)}" height="${bot - top}" style="fill:var(--surface2)"/>`;
+  const bw = Math.max(1, W * 30000 / span - 0.6);
+  for (const e of s.epochs || []) { const h = Math.min(1, e.lvl / 45) * (bot - top); if (h > 0.5) g += `<rect x="${x(e.t - 30000).toFixed(1)}" y="${(bot - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" style="fill:var(--bar)"/>`; }
+  for (const ev of s.events) g += `<circle cx="${x(ev.t).toFixed(1)}" cy="8" r="2.4" style="fill:${TYPES[ev.type].c}"/>`;
+  g += `<line x1="0" x2="${W}" y1="${bot}" y2="${bot}" style="stroke:var(--line)"/>`;
+  const hrs = span / 3600000, step = hrs > 7 ? 2 : 1, d = new Date(s.start); d.setMinutes(0, 0, 0); d.setHours(d.getHours() + 1);
+  for (let t = d.getTime(); t < s.end; t += 3600000) { const hh = new Date(t).getHours(); if (hh % step) continue; const xx = x(t); if (xx < 12 || xx > W - 12) continue; g += `<text x="${xx.toFixed(1)}" y="88" text-anchor="middle">${pad(hh)}:00</text>`; }
+  return `<svg class="graph" viewBox="0 0 ${W} ${H}" role="img" aria-label="Громкость звуков за ночь">${g}</svg>`;
+}
+async function renderJournal() {
+  const all = (await Store.all('sessions').catch(() => [])).filter(s => s.end);
+  const days = weekDays(jSel), has = new Set(all.map(s => dayKey(s.end))), today = dayKey(Date.now());
+  $('#week').innerHTML = `<button class="nav" data-w="-7" aria-label="Прошлая неделя">‹</button>` + days.map((k, i) =>
+    `<button class="day${has.has(k) ? ' has' : ''}${k > today ? ' future' : ''}" data-k="${k}" aria-pressed="${k === jSel}"><b>${keyToDate(k).getDate()}</b><small>${WD[i]}</small><i></i></button>`).join('') +
+    `<button class="nav" data-w="7" aria-label="Следующая неделя">›</button>`;
+  const d = keyToDate(jSel);
+  $('#top-sub').textContent = d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+  const list = all.filter(s => dayKey(s.end) === jSel).sort((a, b) => b.start - a.start);
+  const body = $('#journal-body');
+  if (!list.length) { body.innerHTML = `<div class="empty"><div class="t">Нет записей за этот день</div><div class="s">Запустите «Начать сон» вечером — утром здесь появятся храп, разговоры и график ночи.</div><button class="btn small" data-go="sleep">К будильнику</button></div>`; return; }
+  body.innerHTML = list.map(sessionHtml).join('');
+}
+function sessionHtml(s) {
+  const dur = (s.end - s.start) / 1000, hrs = Math.max(dur / 3600, 1 / 60);
+  const facts = [];
+  if (s.wakeReason === 'smart') facts.push(`Умный подъём в ${fmtClock(s.wokeAt)} — на ${Math.round((s.plannedWake - s.wokeAt) / 60000)} мин раньше`);
+  else if (s.wakeReason === 'late') facts.push(['Будильник опоздал', 'warn']);
+  if (s.snoozes) facts.push(`Отложен ×${s.snoozes}`);
+  const gapSec = (s.gaps || []).reduce((a, [x, y]) => a + (y - x) / 1000, 0);
+  if (gapSec > 30) facts.push([`Запись прерывалась на ${fmtDur(gapSec)}`, 'warn']);
+  if (s.interrupted) facts.push(['Приложение закрылось ночью', 'warn']);
+  if (!s.flags?.mic) facts.push('Без микрофона');
+  const groups = ['talk', 'snore', 'cough', 'other'].map(type => {
+    const evs = s.events.filter(e => e.type === type); if (!evs.length) return '';
+    const key = s.id + type, open = shown.has(key), vis = open ? evs : evs.slice(0, 3);
+    return `<div class="group"><div class="ghead" style="--c:${TYPES[type].c}"><span class="dot"></span>${TYPES[type].name}<span class="count">${evs.length}</span></div>
+      <div>${vis.map(e => `<div class="clip"><button class="play" data-play="${e.clip || ''}" ${e.clip ? '' : 'disabled'} aria-label="Слушать запись ${fmtClock(e.t)}">${icon('play', true)}</button>
+        <div><div class="meta"><span>${fmtClock(e.t)}</span><span>${fmtDur(e.dur)}</span>${e.clip ? '' : '<span>без аудио</span>'}</div>${wave(e.peaks || [], TYPES[type].c)}</div>
+        <button class="del" data-delclip="${s.id}|${e.id}" aria-label="Удалить фрагмент">×</button></div>`).join('')}</div>
+      ${evs.length > 3 ? `<button class="btn small ghost more" data-more="${key}">${open ? 'Свернуть' : `Показать все (${evs.length})`}</button>` : ''}</div>`;
+  }).join('');
+  const snoreN = s.events.filter(e => e.type === 'snore').length, snoreSec = s.snoreSec || 0;
+  return `<article class="card">
+    <div class="sess-head"><div><div class="bignum">${fmtDur(dur)}</div><div class="s">${fmtClock(s.start)} → ${fmtClock(s.end)}</div></div>
+      <button class="btn small ghost danger" data-delsess="${s.id}">Удалить</button></div>
+    ${facts.length ? `<div class="facts">${facts.map(f => Array.isArray(f) ? `<span class="fact ${f[1]}">${f[0]}</span>` : `<span class="fact">${f}</span>`).join('')}</div>` : ''}
+    ${nightGraph(s)}
+    <div class="legend">${Object.values(TYPES).map(t => `<span style="--c:${t.c}">${t.name}</span>`).join('')}</div>
+  </article>
+  <h2>Фрагменты <span class="count">${s.events.length}</span></h2>
+  ${s.events.length ? `<div class="card">${groups}</div>` : `<div class="card"><div class="s">${s.flags?.mic ? 'Ночь прошла тихо — ничего не записано.' : 'Микрофон был выключен.'}</div></div>`}
+  <h2>Анализ храпа</h2>
+  <div class="card"><div class="snore">
+    <div class="stat"><div class="v">${fmtDur(snoreSec)}</div><div class="l">Время храпа</div></div>
+    <div class="stat"><div class="v">${(snoreN / hrs).toFixed(1)}/ч</div><div class="l">Частота</div></div>
+    <div class="stat"><div class="v">${Math.round(snoreSec / dur * 100)}%</div><div class="l">Доля ночи</div></div>
+  </div><div class="s">Оценка по звуку, не медицинский диагноз. Громкий храп с паузами в дыхании — повод сходить к врачу.</div></div>`;
+}
+$('#week').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.w) { const d = keyToDate(jSel); d.setDate(d.getDate() + +b.dataset.w); jSel = dayKey(d.getTime()); }
+  else jSel = b.dataset.k;
+  stopPlayer(); renderJournal();
+});
+let confirmT;
+$('#journal-body').addEventListener('click', async e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.dataset.play) return playClip(t.dataset.play, t);
+  if (t.dataset.more) { shown.has(t.dataset.more) ? shown.delete(t.dataset.more) : shown.add(t.dataset.more); return renderJournal(); }
+  if (t.dataset.delsess) {
+    if (t.dataset.armed !== '1') { t.dataset.armed = '1'; t.textContent = 'Точно удалить?'; clearTimeout(confirmT); confirmT = setTimeout(() => { t.dataset.armed = ''; t.textContent = 'Удалить'; }, 3000); return; }
+    stopPlayer(); await Store.delSession(t.dataset.delsess).catch(() => {}); toast('Ночь удалена'); return renderJournal();
+  }
+  if (t.dataset.delclip) {
+    const [sid, eid] = t.dataset.delclip.split('|');
+    const s = await Store.get('sessions', sid).catch(() => null); if (!s) return;
+    const ev = s.events.find(x => x.id === eid);
+    if (ev?.clip) { if (playingId === ev.clip) stopPlayer(); await Store.del('clips', ev.clip).catch(() => {}); }
+    s.events = s.events.filter(x => x.id !== eid);
+    s.counts = {}; for (const x of s.events) s.counts[x.type] = (s.counts[x.type] || 0) + 1;
+    s.snoreSec = s.events.filter(x => x.type === 'snore').reduce((a, x) => a + x.dur, 0);
+    await Store.put('sessions', s).catch(() => {}); renderJournal();
+  }
+});
+
+/* ---------- stats ---------- */
+let statRange = 7;
+async function renderStats() {
+  chips($('#range-chips'), [[7, '7 дней'], [30, '30 дней']], statRange, v => { statRange = +v; renderStats(); });
+  const all = (await Store.all('sessions').catch(() => [])).filter(s => s.end && s.end - s.start >= 60000);
+  const days = []; for (let i = statRange - 1; i >= 0; i--) { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() - i); days.push(dayKey(d.getTime())); }
+  const by = {}; all.forEach(s => (by[dayKey(s.end)] ||= []).push(s));
+  const nights = days.map(k => { const l = by[k] || []; return { k, sleep: l.reduce((a, s) => a + (s.end - s.start) / 1000, 0), snore: l.reduce((a, s) => a + (s.snoreSec || 0), 0), talk: l.reduce((a, s) => a + (s.counts?.talk || 0), 0), starts: l.map(s => s.start) }; });
+  const data = nights.filter(n => n.sleep > 0), body = $('#stats-body');
+  if (!data.length) { body.innerHTML = `<div class="empty"><div class="t">Пока нет данных</div><div class="s">Статистика появится после первой записанной ночи.</div></div>`; return; }
+  const mins = data.flatMap(n => n.starts).map(t => { const d = new Date(t); return (d.getHours() * 60 + d.getMinutes() + 720) % 1440; });
+  const bed = Math.round(avg(mins)), bedH = Math.floor(((bed + 720) % 1440) / 60), bedM = (bed + 720) % 60;
+  const maxH = Math.max(10, ...data.map(n => n.sleep / 3600)), maxS = Math.max(10, ...data.map(n => n.snore / 60));
+  const lbl = (k, i) => statRange === 7 ? WD[(keyToDate(k).getDay() + 6) % 7] : (i % 5 === 4 ? keyToDate(k).getDate() : '');
+  body.innerHTML = `<div class="tiles">
+    <div class="card"><div class="v bignum">${fmtDur(avg(data.map(n => n.sleep)))}</div><div class="s">Средний сон</div></div>
+    <div class="card"><div class="v bignum">${pad(bedH)}:${pad(bedM)}</div><div class="s">Обычно ложитесь</div></div>
+    <div class="card"><div class="v bignum">${fmtDur(avg(data.map(n => n.snore)))}</div><div class="s">Храп за ночь</div></div>
+    <div class="card"><div class="v bignum">${data.reduce((a, n) => a + n.talk, 0)}</div><div class="s">Разговоров во сне</div></div></div>
+    <h2>Длительность сна</h2>
+    <div class="card"><div class="bars">${nights.map((n, i) => `<div class="b${n.sleep ? '' : ' zero'}" title="${n.k}: ${fmtDur(n.sleep)}"><span style="height:${(n.sleep / 3600 / maxH * 100).toFixed(1)}%"></span><small>${lbl(n.k, i)}</small></div>`).join('')}</div>
+    <div class="s">Шкала до ${Math.round(maxH)} ч. Рекомендуемая норма для взрослых — 7–9 часов.</div></div>
+    <h2>Храп, минут</h2>
+    <div class="card"><div class="bars">${nights.map((n, i) => `<div class="b${n.snore ? '' : ' zero'}" title="${n.k}: ${fmtDur(n.snore)}"><span class="snore" style="height:${(n.snore / 60 / maxS * 100).toFixed(1)}%"></span><small>${lbl(n.k, i)}</small></div>`).join('')}</div></div>`;
+}
+
+/* ---------- settings ---------- */
+async function renderSettings() {
+  const el = $('#save-chips');
+  el.innerHTML = Object.entries(TYPES).map(([k, t]) => `<button class="chip" data-v="${k}" aria-pressed="${settings.save[k]}">${t.name}</button>`).join('');
+  el.onclick = e => { const b = e.target.closest('.chip'); if (!b) return; settings.save[b.dataset.v] = !settings.save[b.dataset.v]; saveSettings(); renderSettings(); };
+  chips($('#sens-chips'), [['low', 'Низкая'], ['mid', 'Средняя'], ['high', 'Высокая']], settings.sens, v => { settings.sens = v; saveSettings(); renderSettings(); });
+  chips($('#snooze-chips'), [[5, '5 мин'], [9, '9 мин'], [15, '15 мин']], settings.snooze, v => { settings.snooze = +v; saveSettings(); renderSettings(); });
+  let info = Store.ok ? 'Записи хранятся в памяти телефона.' : 'Хранилище недоступно (приватный режим?) — записи пропадут после закрытия.';
+  try { const e = await navigator.storage?.estimate?.(); if (e) info = `Занято ${(e.usage / 1048576).toFixed(1)} МБ` + (e.quota ? ` из ~${Math.round(e.quota / 1048576)} МБ` : '') + '. ' + info; } catch {}
+  $('#storage-info').textContent = info;
+}
+$('#wipe').addEventListener('click', async e => {
+  const b = e.currentTarget;
+  if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Нажмите ещё раз, чтобы удалить всё'; setTimeout(() => { b.dataset.armed = ''; b.textContent = 'Удалить все записи'; }, 3500); return; }
+  stopPlayer(); await Store.clear().catch(() => {}); b.dataset.armed = ''; b.textContent = 'Удалить все записи'; toast('Все записи удалены'); renderSettings();
+});
+
+/* ---------- night controls ---------- */
+$('#night').addEventListener('pointerdown', wakeUi);
+$('#n-mix').addEventListener('click', () => { Mixer.playing ? Mixer.stop() : Mixer.play(); updateNight(); });
+$('#n-sounds').addEventListener('click', () => { $('#night').hidden = true; $('#sleeping-pill').hidden = false; go('sounds'); });
+$('#sleeping-pill').addEventListener('click', () => { $('#sleeping-pill').hidden = true; $('#night').hidden = false; wakeUi(); updateNight(); });
+(() => { // hold-to-stop so a sleepy tap can't end the night
+  const b = $('#n-stop'); let t = null;
+  const start = e => { e.preventDefault(); b.classList.add('on'); clearTimeout(t); t = setTimeout(() => { b.classList.remove('on'); endSleep(); }, 1200); };
+  const cancel = () => { clearTimeout(t); b.classList.remove('on'); };
+  b.addEventListener('pointerdown', start); ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, cancel));
+  b.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) start(e); });
+  b.addEventListener('keyup', cancel);
+  b.addEventListener('contextmenu', e => e.preventDefault());
+})();
+$('#r-stop').addEventListener('click', endSleep);
+$('#r-snooze').addEventListener('click', snooze);
+
+document.addEventListener('visibilitychange', () => {
+  if (!Night.active) return;
+  if (document.hidden) Night.hiddenAt = Date.now();
+  else {
+    if (Night.hiddenAt && Date.now() - Night.hiddenAt > 5000) { Night.s.gaps.push([Night.hiddenAt, Date.now()]); toast('Приложение было свёрнуто — в это время запись и будильник не работали', 5000); }
+    Night.hiddenAt = 0; lockScreen().then(updateNight);
+    if (AE.ctx && AE.ctx.state !== 'running') AE.ctx.resume().catch(() => {});
+  }
+});
+window.addEventListener('beforeunload', e => { if (Night.active) { saveNight(); e.preventDefault(); e.returnValue = ''; } });
+
+/* ================= banners ================= */
+function banner(html, cls = '', id = '') {
+  if (id && LS.get('dismiss.' + id, false)) return;
+  const el = document.createElement('div'); el.className = 'banner ' + cls; el.innerHTML = `<div>${html}</div><button class="x" aria-label="Закрыть">×</button>`;
+  el.querySelector('.x').onclick = () => { el.remove(); if (id) LS.set('dismiss.' + id, true); };
+  $('#banners').append(el); return el;
+}
+
+/* ================= boot ================= */
+setInterval(() => { Mixer.tick(); if (Night.active) nightTick(); if (current === 'sounds' && Mixer.playing && Mixer.timerEnd) $('#now-sub').textContent = `Выключится в ${fmtClock(Mixer.timerEnd)}`; }, 1000);
+setInterval(() => { if (current === 'sleep' && !Night.active) renderSleep(); }, 30000);
+(async () => {
+  go(location.hash.slice(1) || 'sleep');
+  if (!window.isSecureContext) banner('Страница открыта не по https — микрофон и установка на экран работать не будут.', 'warn');
+  if (isIOS && !isStandalone) banner('Установите приложение: Safari → «Поделиться» → «На экран Домой». Так iOS не удалит ваши записи.', '', 'install');
+  await Store.open();
+  if (!Store.ok) banner('Хранилище недоступно (приватный режим?) — записи не сохранятся.', 'warn');
+  // A night that never ended means the app was closed or killed while sleeping
+  const open = (await Store.all('sessions').catch(() => [])).filter(s => !s.end);
+  for (const s of open) {
+    s.end = s.lastSave || s.start; s.interrupted = true;
+    s.counts = {}; for (const e of s.events) s.counts[e.type] = (s.counts[e.type] || 0) + 1;
+    s.snoreSec = s.events.filter(e => e.type === 'snore').reduce((a, e) => a + e.dur, 0);
+    await Store.put('sessions', s).catch(() => {});
+    if (s.alarmOn && s.wakeAt > Date.now()) {
+      const b = banner(`Прошлый сон прервался — приложение закрылось. Будильник на ${fmtClock(s.wakeAt)} не сработает, пока вы не начнёте сон заново.<div class="acts"><button class="btn small primary">Начать сон заново</button></div>`, 'warn');
+      b.querySelector('.btn').onclick = () => { b.remove(); startSleep(); };
+    }
+  }
+  if (current === 'journal') renderJournal();
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
+</script>
+</body>
+</html>
