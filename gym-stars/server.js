@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS msg_kid ON messages(kid_id,id);
 INSERT OR IGNORE INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}');
 `);
+if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'pw_enc')) db.exec('ALTER TABLE users ADD COLUMN pw_enc TEXT');
 if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'is_admin')) {
   db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
   // уже существующий первый тренер становится главным
@@ -80,10 +81,32 @@ const CRIT = ['eff', 'toes', 'tech', 'conc'];
 const PID = /^[a-f0-9]{32}$/;
 const isStr = (v, max) => typeof v === 'string' && v.length <= max;
 
+/* Копия пароля для показа тренеру: AES-256-GCM, ключ из PASSWORD_KEY или файла в DATA_DIR. */
+const PWKEY = (() => {
+  if (process.env.PASSWORD_KEY) return crypto.createHash('sha256').update(process.env.PASSWORD_KEY).digest();
+  const f = path.join(DATA_DIR, '.pwkey');
+  try { return Buffer.from(fs.readFileSync(f, 'utf8').trim(), 'hex'); } catch { /* создадим */ }
+  const k = crypto.randomBytes(32);
+  fs.writeFileSync(f, k.toString('hex'), { mode: 0o600 });
+  return k;
+})();
+function encPw(pw) {
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', PWKEY, iv);
+  const ct = Buffer.concat([c.update(pw, 'utf8'), c.final()]);
+  return Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
+}
+function decPw(b64) {
+  if (!b64) return null;
+  try {
+    const b = Buffer.from(b64, 'base64'), d = crypto.createDecipheriv('aes-256-gcm', PWKEY, b.subarray(0, 12));
+    d.setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+  } catch { return null; }
+}
 async function hashPw(pw, saltHex) {
   const salt = saltHex ? Buffer.from(saltHex, 'hex') : crypto.randomBytes(16);
   const h = await scrypt(pw, salt, 64);
-  return { salt: salt.toString('hex'), hash: h.toString('hex') };
+  return { salt: salt.toString('hex'), hash: h.toString('hex'), enc: encPw(pw) };
 }
 const DUMMY = { salt: '00'.repeat(16), hash: '00'.repeat(64) };
 async function checkPw(user, pw) {
@@ -311,8 +334,8 @@ async function route(req, res, url) {
     }
     const l = checkLogin(b.login);
     const pw = checkPass(b.password);
-    const { salt, hash } = await hashPw(pw);
-    const r = db.prepare("INSERT INTO users(role,login,salt,hash,is_admin) VALUES('coach',?,?,?,1)").run(l, salt, hash);
+    const { salt, hash, enc } = await hashPw(pw);
+    const r = db.prepare("INSERT INTO users(role,login,salt,hash,is_admin,pw_enc) VALUES('coach',?,?,?,1,?)").run(l, salt, hash, enc);
     const gid = () => 'g' + crypto.randomBytes(4).toString('hex');
     db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify({
       kids: [], groups: [{ id: gid(), name: 'Младшая' }, { id: gid(), name: 'Старшая' }], kom: {},
@@ -338,10 +361,10 @@ async function route(req, res, url) {
     if (!u) throw httpErr(401, 'Нужен вход');
     const { rev, data } = getApp();
     if (u.role === 'coach') {
-      const parents = db.prepare("SELECT kid_id AS kidId, login FROM users WHERE role='parent'").all()
-        .map((r) => ({ kidId: r.kidId, login: r.login }));
+      const parents = db.prepare("SELECT kid_id AS kidId, login, pw_enc FROM users WHERE role='parent'").all()
+        .map((r) => ({ kidId: r.kidId, login: r.login, password: decPw(r.pw_enc) }));
       const coaches = u.is_admin
-        ? db.prepare("SELECT login, is_admin AS admin FROM users WHERE role='coach' ORDER BY is_admin DESC, id").all().map((r) => ({ login: r.login, admin: !!r.admin }))
+        ? db.prepare("SELECT login, is_admin AS admin, pw_enc FROM users WHERE role='coach' ORDER BY is_admin DESC, id").all().map((r) => ({ login: r.login, admin: !!r.admin, password: r.admin ? null : decPw(r.pw_enc) }))
         : undefined;
       return send(res, 200, { role: 'coach', login: u.login, admin: !!u.is_admin, rev, ...data, parents, coaches });
     }
@@ -396,8 +419,8 @@ async function route(req, res, url) {
     if (!isStr(b.kidId, 40) || !getApp().data.kids.some((k) => k.id === b.kidId)) throw bad('Ребёнок не найден');
     if (db.prepare("SELECT 1 FROM users WHERE role='parent' AND kid_id=?").get(b.kidId)) throw httpErr(409, 'Доступ для этого ребёнка уже есть');
     if (db.prepare('SELECT 1 FROM users WHERE login=?').get(l)) throw httpErr(409, 'Такой логин уже занят');
-    const { salt, hash } = await hashPw(pw);
-    db.prepare("INSERT INTO users(role,login,salt,hash,kid_id) VALUES('parent',?,?,?,?)").run(l, salt, hash, b.kidId);
+    const { salt, hash, enc } = await hashPw(pw);
+    db.prepare("INSERT INTO users(role,login,salt,hash,kid_id,pw_enc) VALUES('parent',?,?,?,?,?)").run(l, salt, hash, b.kidId, enc);
     return send(res, 200, { ok: true });
   }
 
@@ -407,8 +430,8 @@ async function route(req, res, url) {
     const l = checkLogin(b.login);
     const pw = checkPass(b.password);
     if (db.prepare('SELECT 1 FROM users WHERE login=?').get(l)) throw httpErr(409, 'Такой логин уже занят');
-    const { salt, hash } = await hashPw(pw);
-    db.prepare("INSERT INTO users(role,login,salt,hash) VALUES('coach',?,?,?)").run(l, salt, hash);
+    const { salt, hash, enc } = await hashPw(pw);
+    db.prepare("INSERT INTO users(role,login,salt,hash,pw_enc) VALUES('coach',?,?,?,?)").run(l, salt, hash, enc);
     return send(res, 200, { ok: true });
   }
 
@@ -430,8 +453,8 @@ async function route(req, res, url) {
     }
     if (m === 'PUT' && com[2]) {
       const b = await readBody(req);
-      const { salt, hash } = await hashPw(checkPass(b.password));
-      db.prepare('UPDATE users SET salt=?,hash=? WHERE id=?').run(salt, hash, row.id);
+      const { salt, hash, enc } = await hashPw(checkPass(b.password));
+      db.prepare('UPDATE users SET salt=?,hash=?,pw_enc=? WHERE id=?').run(salt, hash, enc, row.id);
       db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id);
       return send(res, 200, { ok: true });
     }
@@ -532,8 +555,8 @@ async function route(req, res, url) {
     }
     if (m === 'PUT' && pm[2]) {
       const b = await readBody(req);
-      const { salt, hash } = await hashPw(checkPass(b.password));
-      db.prepare('UPDATE users SET salt=?,hash=? WHERE id=?').run(salt, hash, row.id);
+      const { salt, hash, enc } = await hashPw(checkPass(b.password));
+      db.prepare('UPDATE users SET salt=?,hash=?,pw_enc=? WHERE id=?').run(salt, hash, enc, row.id);
       db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id); // старые входы закрываем
       return send(res, 200, { ok: true });
     }
@@ -544,8 +567,8 @@ async function route(req, res, url) {
     const b = await readBody(req);
     const full = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
     if (!(await checkPw(full, String(b.oldPassword || '')))) throw httpErr(403, 'Старый пароль неверный');
-    const { salt, hash } = await hashPw(checkPass(b.password));
-    db.prepare('UPDATE users SET salt=?,hash=? WHERE id=?').run(salt, hash, u.id);
+    const { salt, hash, enc } = await hashPw(checkPass(b.password));
+    db.prepare('UPDATE users SET salt=?,hash=?,pw_enc=? WHERE id=?').run(salt, hash, enc, u.id);
     return send(res, 200, { ok: true });
   }
 

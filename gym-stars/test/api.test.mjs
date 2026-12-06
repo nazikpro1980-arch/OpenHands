@@ -301,7 +301,7 @@ test('главный тренер выдаёт доступы другим тр�
   await boss('POST', '/api/login', { login: 'coach', password: 'secret1' });
   const st = (await boss('GET', '/api/state')).body;
   assert.equal(st.admin, true);
-  assert.deepEqual(st.coaches, [{ login: 'coach', admin: true }]);
+  assert.deepEqual(st.coaches, [{ login: 'coach', admin: true, password: null }]);
 
   assert.equal((await boss('POST', '/api/coaches', { login: 'ab', password: 'secret1' })).status, 400);
   assert.equal((await boss('POST', '/api/coaches', { login: 'anna', password: '123' })).status, 400);
@@ -348,4 +348,28 @@ test('тренеры групп: назначает главный, осталь
 
   assert.equal((await boss('DELETE', '/api/coaches/dina')).status, 200);
   assert.deepEqual((await boss('GET', '/api/state')).body.groups[0].coaches, ['coach']);
+});
+
+test('тренер видит пароли родителей и тренеров, они хранятся зашифрованно', async () => {
+  const boss = client();
+  await boss('POST', '/api/login', { login: 'coach', password: 'secret1' });
+  const st = (await boss('GET', '/api/state')).body;
+  const pr = st.parents.find((p) => p.login === 'mama1');
+  if (!pr) { /* родитель создаётся ниже */ }
+  const kid = st.kids[0];
+  const ex = st.parents.find((p) => p.kidId === kid.id);
+  if (!ex) {
+    assert.equal((await boss('POST', '/api/parents', { kidId: kid.id, login: 'viewpar', password: 'view-pass1' })).status, 200);
+  } else {
+    assert.equal((await boss('PUT', '/api/parents/' + kid.id + '/password', { password: 'view-pass1' })).status, 200);
+  }
+  const s2 = (await boss('GET', '/api/state')).body;
+  assert.equal(s2.parents.find((p) => p.kidId === kid.id).password, 'view-pass1');
+  assert.equal((await boss('POST', '/api/coaches', { login: 'seeme', password: 'see-pass1' })).status, 200);
+  assert.equal((await boss('GET', '/api/state')).body.coaches.find((c) => c.login === 'seeme').password, 'see-pass1');
+  const other = client();
+  await other('POST', '/api/login', { login: 'seeme', password: 'see-pass1' });
+  const os = (await other('GET', '/api/state')).body;
+  assert.equal(os.coaches, undefined); // обычный тренер пароли тренеров не видит
+  assert.equal((await boss('DELETE', '/api/coaches/seeme')).status, 200);
 });

@@ -102,6 +102,9 @@ async function api(method, url, body) {
 }
 function applyServer(j) {
   if (j.role === 'coach') {
+    fresh = {}; freshC = {};
+    for (const p of j.parents) if (p.password) fresh[p.kidId] = p.password;
+    for (const c of (j.coaches || [])) if (c.password) freshC[c.login] = c.password;
     Object.assign(state, { kids: j.kids, groups: j.groups, kom: j.kom, parents: j.parents, rev: j.rev, coaches: j.coaches || [], session: { role: 'coach', login: j.login, admin: !!j.admin } });
   } else {
     Object.assign(state, { kids: [j.kid], groups: j.group ? [j.group] : [], kom: {}, parents: [], session: { role: 'parent', kidId: j.kid.id } });
@@ -289,7 +292,7 @@ function accessCard(c) {
   const attrs = 'maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
   return `<div class="card"><h3>${T('🔑 Доступ родителя')}</h3>` + (p
     ? `<div style="font-size:15px">${T('Логин: ')}<b>${esc(p.login)}</b></div>
-       ${fresh[c.id] ? `<div class="cred" style="margin-top:6px">${T('Новый пароль: ')}<b>${esc(fresh[c.id])}</b></div>` : ''}
+       ${fresh[c.id] ? `<div class="cred" style="margin-top:6px">${T('Пароль: ')}<b>${esc(fresh[c.id])}</b></div>` : ''}
        <input type="text" id="pNew" placeholder="${T('Новый пароль (от {n} символов)', { n: MIN_PW })}" ${attrs}>
        <button class="btn ghost" id="pGenNew" style="margin-top:6px">${T('🎲 придумать пароль')}</button>
        <button class="btn sec" id="pPw">${T('Сменить пароль')}</button><button class="btn red" id="pDel">${T('Удалить доступ')}</button>`
@@ -429,12 +432,9 @@ function renderKeys() {
   + (kids.length ? kids.map((c) => {
     const p = state.parents.find((x) => x.kidId === c.id);
     return `<div class="kr"><div class="kn"><b data-open="${esc(c.id)}">${esc(c.name)}</b>
-      ${!p ? `<div class="cred mut">${T('нет доступа')}</div>` : `<div class="cred">${esc(p.login)}${fresh[c.id] ? ' · ' + esc(fresh[c.id]) : ''}</div>`}</div>
-      ${p ? (fresh[c.id]
-        ? `<button class="ge" data-copy="${esc(c.id)}" aria-label="${T('Копировать')}">📋</button>`
-        : `<button class="ge" data-gen="${esc(c.id)}" aria-label="${T('Новый пароль')}" title="${T('Новый пароль')}">🎲</button>`) : ''}</div>`;
+      ${!p ? `<div class="cred mut">${T('нет доступа')}</div>` : `<div class="cred">${esc(p.login)}${fresh[c.id] ? ' · ' + esc(fresh[c.id]) : ''}</div>${fresh[c.id] ? '' : `<div class="cred mut">${T('пароль не сохранён — задай в карточке ребёнка')}</div>`}`}</div>
+      ${p && fresh[c.id] ? `<button class="ge" data-copy="${esc(c.id)}" aria-label="${T('Копировать')}">📋</button>` : ''}</div>`;
   }).join('') : `<div class="cred mut" style="margin-top:8px">${T('Детей пока нет')}</div>`)
-  + `<div class="note" style="margin-top:8px">${T('🎲 создаёт новый пароль и показывает его один раз — старый перестаёт работать.')}</div>`
   + `<button class="gnew" id="myPw">${T('Сменить мой пароль')}</button>`;
 }
 

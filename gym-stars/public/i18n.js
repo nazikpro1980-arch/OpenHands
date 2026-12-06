@@ -205,6 +205,8 @@ const DICT = [
   ['✅ На {d} уже оценён(а) — можно изменить', '✅ Already rated for {d} — you can edit', '✅ Für {d} schon bewertet — kann geändert werden'],
   ['Обновить оценки', 'Update ratings', 'Bewertungen aktualisieren'],
   ['Обновлено! {n} ⭐', 'Updated! {n} ⭐', 'Aktualisiert! {n} ⭐'],
+  ['Пароль: ', 'Password: ', 'Passwort: '],
+  ['пароль не сохранён — задай в карточке ребёнка', 'password not stored — set it in the child’s card', 'Passwort nicht gespeichert — in der Kinderkarte setzen'],
   // ответы сервера
   ['Главный тренер', 'Head coach', 'Haupttrainer'],
   ['Тренеры', 'Coaches', 'Trainer'],
