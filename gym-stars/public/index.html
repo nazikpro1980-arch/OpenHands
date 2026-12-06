@@ -3,22 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#e83e8c">
+<meta name="theme-color" content="#FFE4E2">
 <title>RSG Star System — художественная гимнастика</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <header>
+  <svg class="ribbon" viewBox="0 0 460 120" aria-hidden="true"><path d="M0 70C60 70 90 24 150 24S250 76 310 76S400 32 460 32"/><path d="M0 88C64 88 96 42 156 42S256 94 316 94S404 50 460 50"/></svg>
   <div class="hb l">
-    <button class="burger" id="burger" aria-label="Меню групп" hidden>☰</button>
-    <button class="burger" id="bell" aria-label="Напоминания" hidden>🔔<span class="bdg" id="bellN" hidden></span></button>
+    <button class="burger" id="burger" aria-label="Меню групп" hidden><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <button class="burger" id="bell" aria-label="Напоминания" hidden><svg class="i" viewBox="0 0 24 24"><path d="M18 9a6 6 0 10-12 0c0 5-2 6-2 6h16s-2-1-2-6M13.7 20a2 2 0 01-3.4 0"/></svg><span class="bdg" id="bellN" hidden></span></button>
   </div>
   <div class="hb r">
-    <button class="burger" id="chatBtn" aria-label="Сообщения" hidden>💬<span class="bdg" id="chatN" hidden></span></button>
-    <button class="burger" id="keys" aria-label="Доступы" hidden>🔑</button>
-    <button class="burger" id="logout" aria-label="Выйти" hidden>🚪</button>
+    <button class="burger" id="chatBtn" aria-label="Сообщения" hidden><svg class="i" viewBox="0 0 24 24"><path d="M20 15a2 2 0 01-2 2H8l-4 4V6a2 2 0 012-2h12a2 2 0 012 2z"/></svg><span class="bdg" id="chatN" hidden></span></button>
+    <button class="burger" id="keys" aria-label="Доступы" hidden><svg class="i" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M15 12v2"/></svg></button>
+    <button class="burger" id="logout" aria-label="Выйти" hidden><svg class="i" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3M10 16l-4-4 4-4M6 12h11"/></svg></button>
   </div>
-  <h1>🎀 RSG Star System</h1>
+  <h1>RSG Star System</h1>
   <p id="gname">Художественная гимнастика</p>
   <button class="role" id="cst" hidden></button>
   <div id="hlang"></div>
@@ -30,31 +31,35 @@
     <div id="view"></div>
   </div>
 </main>
+<footer class="foot" id="foot" hidden>
+  <button type="button" data-legal="privacy">Политика данных</button>
+  <button type="button" data-legal="terms">Условия использования</button>
+</footer>
 
 <dialog id="dlg">
   <form id="addForm" method="dialog">
     <h3>Новая гимнастка</h3>
     <input type="text" id="newName" placeholder="Имя ребёнка" required maxlength="40" autocomplete="off">
-    <div class="note" style="margin-top:12px">Дата рождения</div>
-    <input type="date" id="nBirth" style="margin-top:4px">
+    <div class="lab">Дата рождения</div>
+    <input type="date" id="nBirth">
     <input type="text" id="nParent" placeholder="Имя родителя" maxlength="60" autocomplete="off">
     <input type="tel" id="nPhone" placeholder="Телефон родителя" maxlength="30" autocomplete="off">
-    <div class="note" style="margin-top:12px">🔑 Доступ для родителя (можно создать позже)</div>
+    <div class="lab">Доступ для родителя (можно создать позже)</div>
     <input type="text" id="nLogin" placeholder="Логин родителя" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
     <input type="text" id="nPass" placeholder="Пароль (от 6 символов)" maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-    <button class="btn ghost" type="button" id="nGen">🎲 придумать пароль</button>
+    <button class="btn sec" type="button" id="nGen">Придумать пароль</button>
     <button class="btn" type="submit">Добавить</button>
-    <button class="btn sec" type="button" id="addCancel">Отмена</button>
+    <button class="btn ghost" type="button" id="addCancel" style="margin:14px auto 0;display:block">Отмена</button>
   </form>
 </dialog>
 <dialog id="gdlg">
   <form id="gForm">
     <h3 id="gTitle">Группа</h3>
     <input type="text" id="gInput" placeholder="Название (например, Младшая)" maxlength="40" autocomplete="off">
-    <div id="gCoachBox" hidden><div class="note" style="margin-top:12px">Тренеры группы</div><div id="gCoachList"></div></div>
+    <div id="gCoachBox" hidden><div class="lab">Тренеры группы</div><div id="gCoachList"></div></div>
     <button class="btn" type="submit">Сохранить</button>
     <button class="btn red" type="button" id="gDel">Удалить группу</button>
-    <button class="btn sec" type="button" id="gCancel">Отмена</button>
+    <button class="btn ghost" type="button" id="gCancel" style="margin:14px auto 0;display:block">Отмена</button>
   </form>
 </dialog>
 <dialog id="pwDlg">
@@ -64,13 +69,18 @@
     <input type="password" id="newP" placeholder="Новый пароль (от 6 символов)" autocomplete="new-password">
     <div class="err" id="pwErr"></div>
     <button class="btn" type="submit">Сменить</button>
-    <button class="btn sec" type="button" id="pwCancel">Отмена</button>
+    <button class="btn ghost" type="button" id="pwCancel" style="margin:14px auto 0;display:block">Отмена</button>
   </form>
 </dialog>
 <dialog id="outDlg">
   <h3>Выйти из аккаунта?</h3>
   <button class="btn" id="outYes">Да, выйти</button>
-  <button class="btn sec" id="outNo">Остаться</button>
+  <button class="btn ghost" id="outNo" style="margin:14px auto 0;display:block">Остаться</button>
+</dialog>
+<dialog id="legalDlg">
+  <h3 id="legalTitle">Политика данных</h3>
+  <div class="legal" id="legalBody"></div>
+  <button class="btn sec" type="button" id="legalClose">Закрыть</button>
 </dialog>
 
 <dialog id="imgDlg" class="imgdlg">
@@ -81,14 +91,14 @@
 <input type="file" id="fPhotos" accept="image/*" multiple hidden>
 <dialog id="chatDlg" class="chatdlg">
   <div class="ch-head">
-    <button class="ch-btn" id="chBack" type="button" aria-label="Назад" hidden>‹</button>
+    <button class="ch-btn" id="chBack" type="button" aria-label="Назад" hidden><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <div class="ch-title" id="chTitle">Сообщения</div>
-    <button class="ch-btn" id="chClose" type="button" aria-label="Закрыть">✕</button>
+    <button class="ch-btn" id="chClose" type="button" aria-label="Закрыть"><svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
   <div class="ch-body" id="chBody"></div>
   <form class="ch-form" id="chForm" hidden>
     <textarea id="chText" rows="1" maxlength="1000" placeholder="Сообщение…" autocomplete="off"></textarea>
-    <button class="ch-send" type="submit" aria-label="Отправить">➤</button>
+    <button class="ch-send" type="submit" aria-label="Отправить"><svg class="i" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
   </form>
 </dialog>
 <div class="ov" id="ov" hidden></div>

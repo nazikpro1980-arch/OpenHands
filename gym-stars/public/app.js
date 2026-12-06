@@ -5,7 +5,7 @@ const CRITERIA = [
   { id: 'tech', name: 'Техника' },
   { id: 'conc', name: 'Концентрация' },
 ];
-const LEVELS = [[0, 'Новичок 🌱'], [20, 'Грация ✨'], [60, 'Звёздочка ⭐'], [120, 'Мастер 🏅'], [250, 'Чемпионка 👑']];
+const LEVELS = [[0, 'Новичок'], [20, 'Грация'], [60, 'Звёздочка'], [120, 'Мастер'], [250, 'Чемпионка']];
 const MIN_PW = 6;
 
 const $ = (s) => document.querySelector(s);
@@ -16,7 +16,7 @@ const trainers = (g) => (g && g.coaches && g.coaches.length) ? g.coaches.map(esc
 const byName = (a, b) => a.localeCompare(b, LOC());
 const pad = (n) => String(n).padStart(2, '0');
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-const starsRO = (n) => '<div class="stars small">' + [1, 2, 3, 4, 5].map((i) => `<span class="star ${i <= Math.round(n) ? 'f' : ''}">★</span>`).join('') + '</div>';
+const starsRO = (n) => '<div class="stars small">' + [1, 2, 3, 4, 5].map((i) => `<span class="star ${i <= Math.round(n) ? 'f' : ''}">${ic('star')}</span>`).join('') + '</div>';
 function rid() {
   const a = new Uint8Array(8); crypto.getRandomValues(a);
   return 'k' + Array.from(a, (x) => (x % 36).toString(36)).join('');
@@ -121,7 +121,7 @@ function setCst(s) {
   const e = $('#cst');
   const coach = state.session && state.session.role === 'coach';
   e.hidden = !coach;
-  if (coach) e.textContent = T({ ok: '☁️ сохранено', wait: '⏳ сохраняю…', err: '⚠️ не сохранено — нажми, чтобы повторить' }[cst]);
+  if (coach) e.textContent = T({ ok: 'Сохранено', wait: 'Сохраняю…', err: 'Не сохранено, нажми, чтобы повторить' }[cst]);
 }
 function save() {
   if (!state.session || state.session.role !== 'coach') return;
@@ -153,11 +153,24 @@ async function flush() {
   if (ok) setCst('ok');
   return ok;
 }
+function openLegal(kind) {
+  $('#legalDlg').dataset.kind = kind;
+  $('#legalTitle').textContent = T(kind === 'terms' ? 'Условия использования' : 'Политика данных');
+  $('#legalBody').innerHTML = LEGAL[kind][lang] || LEGAL[kind].ru;
+  if (!$('#legalDlg').open) $('#legalDlg').showModal();
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-legal]');
+  if (b) { menuOpen(false); kOpen(false); bOpen(false); openLegal(b.dataset.legal); }
+});
+$('#legalClose').onclick = () => $('#legalDlg').close();
+
 function setLang(l) {
   if (!LANGS[l] || l === lang) return;
   lang = l;
   try { localStorage.setItem('gym-lang', l); } catch { /* без хранилища */ }
   applyStatic(); render();
+  if ($('#legalDlg').open) openLegal($('#legalDlg').dataset.kind || 'privacy');
   if (!$('#menu').hidden) renderMenu();
   if (!$('#kmenu').hidden) renderKeys();
   if (!$('#bmenu').hidden) renderBell();
@@ -176,6 +189,7 @@ function render() {
   $('#bell').hidden = !sess || sess.role !== 'coach';
   $('#chatBtn').hidden = !sess;
   $('#auth').hidden = !!sess;
+  $('#foot').hidden = !sess;
   setCst();
   updateBadges();
   if (!sess) { renderAuth(); return; }
@@ -187,14 +201,14 @@ function render() {
   const vis = isP ? [0] : k.map((c, i) => i).filter((i) => inG(k[i])).sort((a, b) => byName(k[a].name, k[b].name));
   if (!vis.includes(state.active)) state.active = vis[0] ?? 0;
   const curG = state.groups.find((g) => g.id === state.group);
-  $('#gname').textContent = isP ? T('Кабинет родителя') : T('Группа: {g}', { g: gnTitle(true) }) + (curG && curG.coaches && curG.coaches.length ? ' · 👤 ' + curG.coaches.join(', ') : '');
+  $('#gname').textContent = isP ? T('Кабинет родителя') : T('Группа: {g}', { g: gnTitle(true) }) + (curG && curG.coaches && curG.coaches.length ? ' · ' + T('Тренеры: {c}', { c: curG.coaches.join(', ') }) : '');
   $('#hlang').innerHTML = langBar();
   $('#seg').hidden = isP;
-  $('#seg').innerHTML = `<button data-view="kids" class="${state.view === 'kids' ? 'on' : ''}">${T('👧 Дети')}</button><button data-view="rank" class="${state.view === 'rank' ? 'on' : ''}">${T('🏆 Рейтинг месяца')}</button>`;
+  $('#seg').innerHTML = `<button data-view="kids" class="${state.view === 'kids' ? 'on' : ''}">${T('Дети')}</button><button data-view="rank" class="${state.view === 'rank' ? 'on' : ''}">${T('Рейтинг месяца')}</button>`;
   if (!isP && state.view === 'rank') { $('#tabs').innerHTML = ''; renderRank(vis); return; }
-  $('#tabs').innerHTML = isP ? '' : vis.map((i) => `<button class="tab ${i === state.active ? 'on' : ''}" data-i="${i}">${esc(k[i].name)}${sessOn(k[i], todayStr()) ? ' <span class="ok">✓</span>' : ''}</button>`).join('') + `<button class="tab add" id="addBtn">${T('+ Добавить')}</button>`;
+  $('#tabs').innerHTML = isP ? '' : vis.map((i) => `<button class="tab ${i === state.active ? 'on' : ''}" data-i="${i}"><span>${esc(k[i].name)}</span>${sessOn(k[i], todayStr()) ? '<i class="ok"></i>' : ''}</button>`).join('') + `<button class="tab add" id="addBtn">${T('Добавить')}</button>`;
   const v = $('#view');
-  if (!k.length || !vis.length) { v.innerHTML = `<div class="card empty">${T('В этой группе пока никого. Нажми «+ Добавить» 👆')}</div>`; return; }
+  if (!k.length || !vis.length) { v.innerHTML = `<div class="card empty">${T('В этой группе пока никого. Нажми «Добавить».')}</div>`; return; }
   const c = k[state.active];
   if (c.id !== lastKid) { lastKid = c.id; draftDate = todayStr(); loadedKey = null; }
   if (!draftDate) draftDate = todayStr();
@@ -211,11 +225,11 @@ function render() {
   ${isP ? '' : `<div class="card">
     <h3>${T('Оценить тренировку')} · ${esc(c.name)}</h3>
     <input type="date" id="date" value="${draftDate}">
-    ${rated ? `<div class="done">${draftDate === todayStr() ? T('✅ Сегодня уже оценён(а) — можно изменить') : T('✅ На {d} уже оценён(а) — можно изменить', { d: fmt(draftDate) })}</div>` : ''}
-    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>${T('✅ Был(а) на тренировке')}</span><input type="checkbox" id="here" ${draftHere ? 'checked' : ''} style="width:26px;height:26px;accent-color:#e83e8c"></label>
+    ${rated ? `<div class="done">${draftDate === todayStr() ? T('Сегодня уже оценена, можно изменить') : T('На {d} уже оценена, можно изменить', { d: fmt(draftDate) })}</div>` : ''}
+    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>${T('Была на тренировке')}</span><input type="checkbox" class="sw" id="here" ${draftHere ? 'checked' : ''}></label>
     <div id="crits" ${draftHere ? '' : 'hidden'}>${CRITERIA.map((cr) => `<div class="row"><span>${T(cr.name)}</span>
-      <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">★</button>`).join('')}</div></div>`).join('')}</div>
-    <div class="row" style="border:0;padding-bottom:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto">${T('📷 Добавить фото')}</button><span class="up" id="upl"></span></div>
+      <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">${ic('star')}</button>`).join('')}</div></div>`).join('')}</div>
+    <div class="row" style="border:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto;padding:11px 16px">${T('Добавить фото')}</button><span class="up" id="upl"></span></div>
     <div class="thumbs" id="dph">${draftThumbs()}</div>
     <input type="text" id="note" placeholder="${T('Комментарий (необязательно)')}" maxlength="120" value="${esc(draftNote)}">
     <button class="btn" id="saveS">${T(rated ? 'Обновить оценки' : 'Сохранить оценки')}</button>
@@ -223,17 +237,17 @@ function render() {
   <div class="card">
     <div class="top">
       ${avatarHtml(c, isP)}
-      <div style="flex:1"><h2>${esc(c.name)}</h2><div class="lvl">${T(lvl[1])}</div>
-        ${isP ? `<div class="lvl">${esc(gname)}</div>${trainers(state.groups.find((g) => g.id === c.gid)) ? `<div class="lvl">${esc(T('Тренеры: {c}', { c: '' }))}${trainers(state.groups.find((g) => g.id === c.gid))}</div>` : ''}` : `<select class="sel" id="kg"><option value="">${T('Без группы')}</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
+      <div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="lvl">${T(lvl[1])}</div>
+        ${isP ? `<div class="lvl">${esc(gname)}</div>${trainers(state.groups.find((g) => g.id === c.gid)) ? `<div class="lvl">${esc(T('Тренеры: {c}', { c: trainers(state.groups.find((g) => g.id === c.gid)) }))}</div>` : ''}` : `<select class="sel" id="kg"><option value="">${T('Без группы')}</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
       ${isP ? '' : `<button class="btn ghost" id="del">${T('удалить')}</button>`}
     </div>
     <div class="stats">
-      <div class="stat"><b>${total}</b><span>${T('всего ⭐')}</span></div>
+      <div class="stat"><b>${total}</b><span>${T('звёзд всего')}</span></div>
       <div class="stat"><b>${pres.length}</b><span>${T('тренировок')}</span></div>
       <div class="stat"><b>${avg ? avg.toFixed(1) : '–'}</b><span>${T('средняя')}</span></div>
     </div>
-    ${next ? `<div style="margin-top:12px;font-size:12px;color:var(--mut)">${T('До «{l}» ещё {n} ⭐', { l: T(next[1]), n: next[0] - total })}</div>
-    <div style="height:8px;background:#f6e3ee;border-radius:9px;margin-top:4px"><div style="height:100%;width:${prog}%;background:linear-gradient(90deg,var(--pink2),var(--pink));border-radius:9px"></div></div>` : `<div style="margin-top:12px;color:var(--pink);font-weight:600">${T('Максимальный уровень! 👑')}</div>`}
+    ${next ? `<div class="prog"><div class="pl">${T('До уровня «{l}» ещё {s}', { l: T(next[1]), s: starsText(next[0] - total) })}</div>
+      <div class="pb"><i style="width:${prog}%"></i></div></div>` : `<div class="prog"><div class="pl" style="color:var(--accent)">${T('Максимальный уровень')}</div></div>`}
   </div>
   ${infoCard(c, isP)}
   ${isP ? '' : accessCard(c)}
@@ -241,9 +255,9 @@ function render() {
     <h3>${T('История')}</h3>
     ${c.sessions.length ? [...c.sessions].reverse().map((s, ri) => {
       const i = c.sessions.length - 1 - ri;
-      return `<div class="hist"><div class="hh"><b>${fmt(s.date)}</b>${s.present === false ? `<span class="badge end">${T('не был(а)')}</span>` : starsRO(sum(s) / CRITERIA.length)}</div>
-      <div class="crit">${s.present === false ? '' : CRITERIA.map((cr) => T(cr.name).split(' ')[0] + ' ' + s.r[cr.id] + '★').join(' · ')}</div>
-      ${s.note ? `<div class="note">💬 ${esc(s.note)}</div>` : ''}
+      return `<div class="hist"><div class="hh"><b>${fmt(s.date)}</b>${s.present === false ? `<span class="badge end">${T('не была')}</span>` : starsRO(sum(s) / CRITERIA.length)}</div>
+      <div class="crit">${s.present === false ? '' : CRITERIA.map((cr) => T(cr.name) + ' ' + s.r[cr.id]).join(' · ')}</div>
+      ${s.note ? `<div class="note">${esc(s.note)}</div>` : ''}
       ${(s.photos || []).length ? `<div class="thumbs">${s.photos.map((id) => `<img class="thumb" loading="lazy" data-full="${id}" src="${photoUrl(id)}" alt="${T('Фото тренировки')}">`).join('')}</div>` : ''}
       ${isP ? '' : `<button class="btn ghost" data-rm="${i}">${T('убрать')}</button>`}</div>`;
     }).join('') : `<div class="empty">${T('Пока нет оценок')}</div>`}
@@ -253,7 +267,7 @@ function render() {
 function avatarHtml(c, isP) {
   const inner = c.avatar ? `<img src="${photoUrl(c.avatar)}" alt="">` : esc(c.name[0].toUpperCase());
   return isP ? `<div class="ava">${inner}</div>`
-    : `<button class="ava avab" id="avBtn" aria-label="${T('Сменить фото ребёнка')}">${inner}<span class="cam">📷</span></button>`;
+    : `<button class="ava avab" id="avBtn" aria-label="${T('Сменить фото ребёнка')}">${inner}<span class="cam">${ic('camera')}</span></button>`;
 }
 function infoCard(c, isP) {
   const phone = (c.phone || '').trim();
@@ -264,20 +278,20 @@ function infoCard(c, isP) {
     if (phone) rows.push([T('Телефон'), esc(phone)]);
     return rows.length ? `<div class="card"><h3>${T('О ребёнке')}</h3>` + rows.map((r) => `<div class="irow"><span>${r[0]}</span><span>${r[1]}</span></div>`).join('') + '</div>' : '';
   }
-  return `<div class="card"><h3>${T('ℹ️ О ребёнке')}</h3>
-    <div class="note">${T('Имя')}</div><input type="text" id="iName" value="${esc(c.name)}" maxlength="40" style="margin-top:4px">
-    <div class="note" style="margin-top:10px">${T('Дата рождения')}${c.birth && ageText(c.birth) ? ' · ' + ageText(c.birth) : ''}</div><input type="date" id="iBirth" value="${esc(c.birth || '')}" style="margin-top:4px">
-    <div class="note" style="margin-top:10px">${T('Имя родителя')}</div><input type="text" id="iParent" value="${esc(c.parent || '')}" maxlength="60" style="margin-top:4px">
-    <div class="note" style="margin-top:10px">${T('Телефон родителя')}${phone ? ` · <a href="tel:${esc(phone.replace(/[^0-9+]/g, ''))}" style="color:var(--pink)">${T('позвонить')}</a>` : ''}</div><input type="tel" id="iPhone" value="${esc(phone)}" maxlength="30" style="margin-top:4px">
-    ${c.avatar ? `<button class="btn ghost" id="avRm" style="margin-top:10px">${T('убрать фото профиля')}</button>` : ''}
+  return `<div class="card"><h3>${T('О ребёнке')}</h3>
+    <div class="lab" style="margin-top:0">${T('Имя')}</div><input type="text" id="iName" value="${esc(c.name)}" maxlength="40">
+    <div class="lab">${T('Дата рождения')}${c.birth && ageText(c.birth) ? ' · ' + ageText(c.birth) : ''}</div><input type="date" id="iBirth" value="${esc(c.birth || '')}">
+    <div class="lab">${T('Имя родителя')}</div><input type="text" id="iParent" value="${esc(c.parent || '')}" maxlength="60">
+    <div class="lab">${T('Телефон родителя')}${phone ? ` · <a class="lnk" href="tel:${esc(phone.replace(/[^0-9+]/g, ''))}">${T('позвонить')}</a>` : ''}</div><input type="tel" id="iPhone" value="${esc(phone)}" maxlength="30">
+    ${c.avatar ? `<button class="btn ghost" id="avRm" style="margin-top:14px">${T('убрать фото профиля')}</button>` : ''}
   </div>`;
 }
 function draftThumbs() {
-  return draftPhotos.map((id, i) => `<div class="tb"><img class="thumb" data-full="${id}" src="${photoUrl(id)}" alt=""><button class="x" data-dx="${i}" aria-label="${T('Убрать фото')}">✕</button></div>`).join('');
+  return draftPhotos.map((id, i) => `<div class="tb"><img class="thumb" data-full="${id}" src="${photoUrl(id)}" alt=""><button class="x" data-dx="${i}" aria-label="${T('Убрать фото')}">${ic('close')}</button></div>`).join('');
 }
 function refreshDraft() {
   const d = $('#dph'); if (d) d.innerHTML = draftThumbs();
-  const u = $('#upl'); if (u) u.textContent = uploading ? T('⏳ загружаю…') : '';
+  const u = $('#upl'); if (u) u.textContent = uploading ? T('Загружаю…') : '';
 }
 
 function gnTitle(cap) {
@@ -290,16 +304,16 @@ function gnTitle(cap) {
 function accessCard(c) {
   const p = state.parents.find((x) => x.kidId === c.id);
   const attrs = 'maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
-  return `<div class="card"><h3>${T('🔑 Доступ родителя')}</h3>` + (p
+  return `<div class="card"><h3>${T('Доступ родителя')}</h3>` + (p
     ? `<div style="font-size:15px">${T('Логин: ')}<b>${esc(p.login)}</b></div>
-       ${fresh[c.id] ? `<div class="cred" style="margin-top:6px">${T('Пароль: ')}<b>${esc(fresh[c.id])}</b></div>` : ''}
+       ${fresh[c.id] ? `<div class="cred">${T('Пароль: ')}<b>${esc(fresh[c.id])}</b></div>` : ''}
        <input type="text" id="pNew" placeholder="${T('Новый пароль (от {n} символов)', { n: MIN_PW })}" ${attrs}>
-       <button class="btn ghost" id="pGenNew" style="margin-top:6px">${T('🎲 придумать пароль')}</button>
+       <button class="btn ghost" id="pGenNew">${T('Придумать пароль')}</button>
        <button class="btn sec" id="pPw">${T('Сменить пароль')}</button><button class="btn red" id="pDel">${T('Удалить доступ')}</button>`
     : `<div class="note">${T('Родитель увидит только оценки своего ребёнка. Передай ему логин и пароль сам.')}</div>
        <input type="text" id="pLogin" placeholder="${T('Логин')}" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
        <input type="text" id="pPass" placeholder="${T('Пароль (от {n} символов)', { n: MIN_PW })}" ${attrs}>
-       <button class="btn ghost" id="pGen" style="margin-top:6px">${T('🎲 придумать пароль')}</button>
+       <button class="btn ghost" id="pGen">${T('Придумать пароль')}</button>
        <button class="btn" id="pAdd">${T('Создать доступ')}</button>`) + '</div>';
 }
 async function mkParent(c, l, p) {
@@ -314,18 +328,24 @@ async function mkParent(c, l, p) {
 
 /* ---------- вход ---------- */
 function renderAuth() {
-  if (!ready) { $('#auth').innerHTML = `<div class="card authc" style="text-align:center"><div style="font-size:40px">🎀</div>${T('Загрузка…')}</div>`; return; }
+  if (!ready) {
+    $('#auth').innerHTML = `<div class="authc"><div class="mark">RSG Star System</div><div class="sub">${T('Художественная гимнастика')}</div>
+      <div style="margin-top:26px"><div class="sk t" style="width:60%"></div><div class="sk b"></div><div class="sk b"></div></div></div>`;
+    return;
+  }
   const first = status.setup;
   const at = 'autocapitalize="none" autocorrect="off" spellcheck="false"';
-  $('#auth').innerHTML = `<form class="card authc" id="authForm"><div style="text-align:center;font-size:40px">🎀</div>
-   <h3 style="text-align:center">${T(first ? 'Создайте аккаунт тренера' : 'Вход')}</h3>
+  $('#auth').innerHTML = `<form class="authc" id="authForm"><div class="mark">RSG Star System</div><div class="sub">${T('Художественная гимнастика')}</div>
+   <h3>${T(first ? 'Создайте аккаунт тренера' : 'Вход')}</h3>
    <input type="text" id="aLogin" placeholder="${T('Логин')}" autocomplete="username" ${at}>
    <input type="password" id="aPass" placeholder="${T('Пароль')}" ${at} autocomplete="${first ? 'new-password' : 'current-password'}">
    ${first ? `<input type="password" id="aPass2" placeholder="${T('Повторите пароль')}" ${at} autocomplete="new-password">` : ''}
    ${first && status.needCode ? `<input type="password" id="aCode" placeholder="${T('Код установки (из настроек сервера)')}" ${at} autocomplete="off">` : ''}
    <div class="err" id="aErr"></div>
-   <button class="btn" type="submit" style="margin-top:4px">${T(first ? 'Создать и войти' : 'Войти')}</button>
-   <div class="note" style="margin-top:12px;text-align:center">${T(first ? 'Тренер создаёт доступ родителям в карточке ребёнка.' : 'Тренер и родители входят здесь по своему логину и паролю.')}</div>${langBar()}</form>`;
+   <button class="btn" type="submit">${T(first ? 'Создать и войти' : 'Войти')}</button>
+   <div class="note" style="margin-top:14px;text-align:center">${T(first ? 'Тренер создаёт доступ родителям в карточке ребёнка.' : 'Тренер и родители входят здесь по своему логину и паролю.')}</div>
+   ${langBar()}
+   <div class="foot" style="border:0;padding:18px 0 0;margin-top:10px"><button type="button" data-legal="privacy">${T('Политика данных')}</button><button type="button" data-legal="terms">${T('Условия использования')}</button></div></form>`;
 }
 const aErr = (t) => { const e = $('#aErr'); if (e) e.textContent = t; };
 $('#auth').addEventListener('submit', async (e) => {
@@ -361,25 +381,25 @@ function renderRank(vis) {
   const best = (f) => { const r = [...rows].sort((a, b) => f(b) - f(a))[0]; return r && f(r) > 0 ? r : null; };
   const top = best((r) => r.stars), reg = best((r) => r.n), imp = best((r) => r.delta ?? 0), awd = best((r) => r.aw);
   const king = kids.find((c) => c.id === state.kom[key]);
-  const card = (t, r, sub) => `<div class="mc"><small>${t}</small><b>${r ? esc(r.c.name) : '–'}</b><i>${r ? sub(r) : '&nbsp;'}</i></div>`;
+  const card = (t, r, sub) => `<div class="aw"><small>${t}</small><div class="awv"><b>${r ? esc(r.c.name) : '—'}</b><i>${r ? sub(r) : ''}</i></div></div>`;
   $('#view').innerHTML = `
   <div class="card"><div class="mo">
-    <button class="mb" data-mo="-1" aria-label="${T('Назад')}">‹</button>
+    <button class="mb" data-mo="-1" aria-label="${T('Назад')}">${ic('left')}</button>
     <h2>${label}</h2>
     <span class="badge ${m < nowM ? 'end' : ''}">${T(m === nowM ? 'идёт' : m < nowM ? 'завершён' : 'скоро')}</span>
-    <button class="mb" data-mo="1" aria-label="${T('Вперёд')}">›</button></div>
-   ${rows.length ? `<div class="cards">
-    ${card(T('⭐ Больше всех звёзд'), top, (r) => r.stars + ' ⭐')}
-    ${card(T('📅 Чаще всех ходит'), reg, (r) => T('{n} из {t} трен.', { n: r.n, t: total }))}
-    ${card(T('📈 Самый большой прогресс'), imp, (r) => T('+{n} за трен.', { n: r.delta.toFixed(1) }))}
-    ${card(T('🥇 Больше всех наград'), awd, (r) => r.aw + ' × 👑')}
-    <div class="mc wide"><small>${esc(T('👑 Ребёнок месяца · {g}', { g: gnTitle(false) }))}</small>
-     <b>${king ? esc(king.name) : T('пока не выбран')}</b>
-     <i>${king ? T('Поздравляем! 🎉') : top ? esc(T('По звёздам подходит: {n}', { n: top.c.name })) : T('Нет оценок за этот месяц')}</i></div></div>` : ''}
+    <button class="mb" data-mo="1" aria-label="${T('Вперёд')}">${ic('right')}</button></div>
+   ${rows.length ? `<div class="awards">
+    ${card(T('Больше всех звёзд'), top, (r) => starsText(r.stars))}
+    ${card(T('Чаще всех ходит'), reg, (r) => T('{n} из {t} тренировок', { n: r.n, t: total }))}
+    ${card(T('Самый большой прогресс'), imp, (r) => T('+{n} за тренировку', { n: r.delta.toFixed(1) }))}
+    ${card(T('Больше всех наград'), awd, (r) => T('{n} раза', { n: r.aw }))}</div>
+    <div class="queen"><small>${esc(T('Гимнастка месяца · {g}', { g: gnTitle(false) }))}</small>
+     <b>${king ? esc(king.name) : T('пока не выбрана')}</b>
+     <i>${king ? T('Поздравляем') : top ? esc(T('По звёздам подходит: {n}', { n: top.c.name })) : T('Нет оценок за этот месяц')}</i></div>` : ''}
   </div>
-  <div class="card">${rows.length ? `<table class="rk"><tr><th>#</th><th>${T('Имя')}</th><th>⭐</th><th>${T('Трен.')}</th><th>🥇</th><th></th></tr>
-   ${rows.map((r, i) => `<tr><td>${i + 1}</td><td><b>${esc(r.c.name)}</b></td><td>${r.stars}</td><td>${r.n}/${total}</td><td>${r.aw}</td>
-    <td><button class="cr ${king && king.id === r.c.id ? 'on' : ''}" data-crown="${esc(r.c.id)}" aria-label="${T('Ребёнок месяца')}">👑</button></td></tr>`).join('')}</table>` : `<div class="empty">${T('В этой группе пока нет детей')}</div>`}</div>`;
+  <div class="card">${rows.length ? `<table class="rk"><tr><th>#</th><th>${T('Имя')}</th><th>${T('Звёзды')}</th><th>${T('Трен.')}</th><th></th></tr>
+   ${rows.map((r, i) => `<tr><td>${i + 1}</td><td><b style="font-weight:500">${esc(r.c.name)}</b></td><td>${r.stars}</td><td>${r.n}/${total}</td>
+    <td><button class="cr ${king && king.id === r.c.id ? 'on' : ''}" data-crown="${esc(r.c.id)}" aria-label="${T('Гимнастка месяца')}">${ic('trophy')}</button></td></tr>`).join('')}</table>` : `<div class="empty">${T('В этой группе пока нет детей')}</div>`}</div>`;
 }
 
 /* ---------- меню групп ---------- */
@@ -388,11 +408,11 @@ function ovSync() { $('#ov').hidden = $('#menu').hidden && $('#kmenu').hidden &&
 function menuOpen(o) { $('#menu').hidden = !o; ovSync(); if (o) renderMenu(); }
 function renderMenu() {
   const k = state.kids, cnt = (id) => k.filter((c) => c.gid === id).length, none = k.filter((c) => !c.gid).length;
-  $('#menu').innerHTML = `<h4>${T('👭 Группы')}</h4>
+  $('#menu').innerHTML = `<h4>${T('Группы')}</h4>
    <div class="gi"><button class="gb ${state.group === 'all' ? 'on' : ''}" data-g="all">${T('Все дети')} <span>${k.length}</span></button></div>
-   ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}"><div>${esc(g.name)}${trainers(g) ? `<small class="gt">👤 ${trainers(g)}</small>` : ''}</div> <span>${cnt(g.id)}</span></button><button class="ge" data-ge="${esc(g.id)}" aria-label="${T('Изменить')}">✏️</button></div>`).join('')}
+   ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}"><div>${esc(g.name)}${trainers(g) ? `<small class="gt">${trainers(g)}</small>` : ''}</div> <span>${cnt(g.id)}</span></button><button class="ge" data-ge="${esc(g.id)}" aria-label="${T('Изменить')}">${ic('edit')}</button></div>`).join('')}
    ${none ? `<div class="gi"><button class="gb ${state.group === 'none' ? 'on' : ''}" data-g="none">${T('Без группы')} <span>${none}</span></button></div>` : ''}
-   <button class="gnew" id="gNew">${T('+ Новая группа')}</button>`;
+   <button class="gnew" id="gNew">${T('Новая группа')}</button>`;
 }
 function openG(id) {
   editG = id; const g = state.groups.find((x) => x.id === id);
@@ -402,7 +422,7 @@ function openG(id) {
   $('#gCoachBox').hidden = !adm;
   if (adm) {
     const sel = new Set(g ? (g.coaches || []) : []);
-    $('#gCoachList').innerHTML = state.coaches.map((c) => `<label class="gc"><input type="checkbox" value="${esc(c.login)}" ${sel.has(c.login) ? 'checked' : ''}><span>${esc(c.login)}${c.admin ? ' ★' : ''}</span></label>`).join('');
+    $('#gCoachList').innerHTML = state.coaches.map((c) => `<label class="gc"><input type="checkbox" value="${esc(c.login)}" ${sel.has(c.login) ? 'checked' : ''}><span>${esc(c.login)}${c.admin ? ` <small style="color:var(--ink2)">${T('главный')}</small>` : ''}</span></label>`).join('');
   }
   menuOpen(false); $('#gdlg').showModal();
 }
@@ -410,13 +430,13 @@ function openG(id) {
 function coachesHtml() {
   const at = 'maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
   const others = state.coaches.filter((c) => !c.admin);
-  return `<h5>${T('👩‍🏫 Тренеры')}</h5>`
+  return `<h5>${T('Тренеры')}</h5>`
     + others.map((c) => `<div class="kr"><div class="kn"><b>${esc(c.login)}</b>${freshC[c.login] ? `<div class="cred">${esc(freshC[c.login])}</div>` : ''}</div>
-      ${freshC[c.login] ? `<button class="ge" data-ccopy="${esc(c.login)}" aria-label="${T('Копировать')}">📋</button>` : `<button class="ge" data-cgen="${esc(c.login)}" aria-label="${T('Новый пароль')}" title="${T('Новый пароль')}">🎲</button>`}
-      <button class="ge" data-cdel="${esc(c.login)}" aria-label="${T('Удалить')}">${coachSure === c.login ? '❓' : '🗑'}</button></div>`).join('')
+      ${freshC[c.login] ? `<button class="ge" data-ccopy="${esc(c.login)}" aria-label="${T('Копировать')}">${ic('copy')}</button>` : `<button class="ge" data-cgen="${esc(c.login)}" aria-label="${T('Новый пароль')}" title="${T('Новый пароль')}">${ic('refresh')}</button>`}
+      <button class="ge" data-cdel="${esc(c.login)}" aria-label="${T('Удалить')}"${coachSure === c.login ? ' style="color:var(--accent)"' : ''}>${ic('trash')}</button></div>`).join('')
     + `<input type="text" id="cLogin" placeholder="${T('Логин тренера')}" maxlength="30" ${at.replace('maxlength="100" ', '')}>
        <input type="text" id="cPass" placeholder="${T('Пароль (от {n} символов)', { n: MIN_PW })}" ${at}>
-       <div class="row2"><button class="gnew" id="cGen" type="button">🎲</button><button class="gnew" id="cAdd" type="button">${T('+ Добавить тренера')}</button></div>`;
+       <div class="row2"><button class="gnew" id="cGen" type="button" aria-label="${T('Новый пароль')}">${ic('refresh')}</button><button class="gnew" id="cAdd" type="button">${T('Добавить тренера')}</button></div>`;
 }
 async function coachApi(method, url, body, ok) {
   try { await api(method, url, body); await loadState(); ok && ok(); renderKeys(); }
@@ -425,24 +445,23 @@ async function coachApi(method, url, body, ok) {
 function kOpen(o) { $('#kmenu').hidden = !o; ovSync(); if (o) renderKeys(); }
 function renderKeys() {
   const kids = [...state.kids].sort((a, b) => byName(a.name, b.name));
-  $('#kmenu').innerHTML = `<h4>${T('🔑 Доступы')}</h4>
+  $('#kmenu').innerHTML = `<h4>${T('Доступы')}</h4>
    <div class="kr"><div class="kn"><b>${T(state.session.admin ? 'Главный тренер' : 'Тренер')}</b><div class="cred">${esc(state.session.login)}</div></div></div>`
   + (state.session.admin ? coachesHtml() : '')
-  + `<h5>${T('👪 Родители')}</h5>`
+  + `<h5>${T('Родители')}</h5>`
   + (kids.length ? kids.map((c) => {
     const p = state.parents.find((x) => x.kidId === c.id);
     return `<div class="kr"><div class="kn"><b data-open="${esc(c.id)}">${esc(c.name)}</b>
       ${!p ? `<div class="cred mut">${T('нет доступа')}</div>` : `<div class="cred">${esc(p.login)}${fresh[c.id] ? ' · ' + esc(fresh[c.id]) : ''}</div>${fresh[c.id] ? '' : `<div class="cred mut">${T('пароль не сохранён — задай в карточке ребёнка')}</div>`}`}</div>
-      ${p && fresh[c.id] ? `<button class="ge" data-copy="${esc(c.id)}" aria-label="${T('Копировать')}">📋</button>` : ''}</div>`;
+      ${p && fresh[c.id] ? `<button class="ge" data-copy="${esc(c.id)}" aria-label="${T('Копировать')}">${ic('copy')}</button>` : ''}</div>`;
   }).join('') : `<div class="cred mut" style="margin-top:8px">${T('Детей пока нет')}</div>`)
   + `<button class="gnew" id="myPw">${T('Сменить мой пароль')}</button>`;
 }
 
 /* ---------- события ---------- */
 document.addEventListener('click', async (e) => {
-  const t = e.target, id = t.id;
+  const b = e.target.closest('button'), t = b || e.target, id = t.id;
   const c = state.kids[state.active];
-  const b = t.closest('button');
   if (t.closest('.tab[data-i]')) { state.active = +t.closest('.tab').dataset.i; render(); return; }
   if (id === 'addBtn') { $('#newName').value = ''; $('#nBirth').value = ''; $('#nParent').value = ''; $('#nPhone').value = ''; $('#nLogin').value = ''; $('#nPass').value = ''; $('#dlg').showModal(); return; }
   if (t.classList.contains('star') && t.dataset.v) {
@@ -460,7 +479,7 @@ document.addEventListener('click', async (e) => {
     c.sessions.push({ date, present: here, r: here ? { ...draft } : {}, note: $('#note').value.trim(), photos: draftPhotos.slice() });
     c.sessions.sort((a, z) => a.date.localeCompare(z.date));
     const n = here ? sum({ r: draft }) : 0; draftDate = date; loadedKey = null; save(); render();
-    toast(here ? T(was ? 'Обновлено! {n} ⭐' : 'Сохранено! +{n} ⭐', { n }) : T('Отмечено: не был(а)')); return;
+    toast(here ? T(was ? 'Обновлено, {s}' : 'Сохранено, +{s}', { s: starsText(n) }) : T('Отмечено: не была')); return;
   }
   if (t.dataset.rm !== undefined) { c.sessions.splice(+t.dataset.rm, 1); loadedKey = null; save(); render(); return; }
   if (id === 'del') {
@@ -496,7 +515,7 @@ document.addEventListener('click', async (e) => {
   else if (b.dataset.mo) { state.month = shiftMonth(state.month, +b.dataset.mo); render(); }
   else if (b.dataset.crown) {
     const k = state.group + '|' + state.month;
-    if (state.kom[k] === b.dataset.crown) delete state.kom[k]; else { state.kom[k] = b.dataset.crown; toast(T('👑 Ребёнок месяца выбран!')); }
+    if (state.kom[k] === b.dataset.crown) delete state.kom[k]; else { state.kom[k] = b.dataset.crown; toast(T('Гимнастка месяца выбрана')); }
     save(); render();
   }
 });
@@ -553,7 +572,7 @@ $('#addForm').addEventListener('submit', async () => {
 $('#nGen').onclick = () => { $('#nPass').value = genPw(); };
 $('#addCancel').onclick = () => $('#dlg').close();
 $('#imgClose').onclick = () => $('#imgDlg').close();
-['#dlg', '#gdlg', '#pwDlg', '#outDlg', '#imgDlg', '#chatDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
+['#dlg', '#gdlg', '#pwDlg', '#outDlg', '#imgDlg', '#chatDlg', '#legalDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
 
 $('#burger').onclick = () => { kOpen(false); bOpen(false); menuOpen($('#menu').hidden); };
 $('#keys').onclick = () => { menuOpen(false); bOpen(false); kOpen($('#kmenu').hidden); };
@@ -672,13 +691,13 @@ function bOpen(o) {
 function renderBell() {
   const seen = seenSet(), rem = activeRem(), all = birthdays(), soon = all.filter((r) => r.days > 1 && r.days <= 30);
   const hasAcc = (id) => state.parents.some((p) => p.kidId === id);
-  $('#bmenu').innerHTML = `<h4>${T('🔔 Напоминания')}</h4>`
+  $('#bmenu').innerHTML = `<h4>${T('Напоминания')}</h4>`
     + (rem.length ? rem.map((r) => {
       const ph = (r.kid.phone || '').replace(/[^0-9+]/g, '');
-      return `<div class="rm ${seen.has(bKey(r)) ? '' : 'new'}"><b>${esc(T('🎂 {w} день рождения — {n}', { w: T(r.days === 0 ? 'Сегодня' : 'Завтра'), n: r.kid.name }))}</b>
+      return `<div class="rm ${seen.has(bKey(r)) ? '' : 'new'}"><b>${esc(T('{w} день рождения — {n}', { w: T(r.days === 0 ? 'Сегодня' : 'Завтра'), n: r.kid.name }))}</b>
         <div class="sub">${T('Исполнится {y}', { y: yearsText(r.turns) })}${r.kid.parent ? esc(T(' · родитель: {p}', { p: r.kid.parent })) : ''}</div>
-        <div class="acts">${ph ? `<a href="tel:${esc(ph)}">${T('📞 Позвонить')}</a>` : ''}${hasAcc(r.kid.id) ? `<button data-chat="${esc(r.kid.id)}">${T('💬 Написать')}</button>` : ''}<button data-open="${esc(r.kid.id)}">${T('Открыть')}</button></div></div>`;
-    }).join('') : `<div class="note" style="margin-bottom:6px">${T('Сейчас напоминаний нет 🎈')}</div>`)
+        <div class="acts">${ph ? `<a href="tel:${esc(ph)}">${T('Позвонить')}</a>` : ''}${hasAcc(r.kid.id) ? `<button data-chat="${esc(r.kid.id)}">${T('Написать')}</button>` : ''}<button data-open="${esc(r.kid.id)}">${T('Открыть')}</button></div></div>`;
+    }).join('') : `<div class="note">${T('Сейчас напоминаний нет')}</div>`)
     + (soon.length ? `<h5>${T('Ближайшие 30 дней')}</h5>` + soon.map((r) => `<div class="soon"><span>${esc(r.kid.name)}</span><span>${r.date.toLocaleDateString(LOC(), { day: 'numeric', month: 'long' })} · ${T('{n} дн.', { n: r.days })}</span></div>`).join('') : '')
     + (all.length ? '' : `<div class="note">${T('Укажи дату рождения в карточке ребёнка, и я напомню за день.')}</div>`);
 }
@@ -767,9 +786,12 @@ async function loadThread(force) {
 function renderThread(toBottom) {
   const body = $('#chBody'), near = body.scrollHeight - body.scrollTop - body.clientHeight < 80, mine = isCoach() ? 'coach' : 'parent';
   let day = '';
-  body.innerHTML = chat.msgs.length ? chat.msgs.map((m) => {
+  let lastMine = -1;
+  chat.msgs.forEach((m, i) => { if (m.from === mine) lastMine = i; });
+  body.innerHTML = chat.msgs.length ? chat.msgs.map((m, i) => {
     const d = fmtD(m.at), sep = d !== day ? `<div class="dsep">${d}</div>` : ''; day = d;
-    return sep + `<div class="msg ${m.from === mine ? 'me' : 'them'}">${esc(m.body)}<small>${fmtT(m.at)}${m.from === mine ? (m.read ? ' ✓✓' : ' ✓') : ''}</small></div>`;
+    const mark = i === lastMine ? ' · ' + T(m.read ? 'Прочитано' : 'Отправлено') : '';
+    return sep + `<div class="msg ${m.from === mine ? 'me' : 'them'}">${esc(m.body)}<small>${fmtT(m.at)}${mark}</small></div>`;
   }).join('') : `<div class="empty">${T(isCoach() ? 'Напиши первое сообщение родителю.' : 'Здесь можно написать тренеру. Он ответит сюда же.')}</div>`;
   if (toBottom || near) body.scrollTop = body.scrollHeight;
 }
