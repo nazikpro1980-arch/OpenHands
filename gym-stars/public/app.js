@@ -25,6 +25,43 @@ function genPw() {
   return Array.from(a, (x) => al[x % al.length]).join('');
 }
 
+const photoUrl = (id) => '/api/photos/' + id;
+const PHONE_RE = /^[0-9+()\-\s]*$/;
+function ageText(b) {
+  if (!b) return '';
+  const d = new Date(b + 'T00:00'), n = new Date();
+  let y = n.getFullYear() - d.getFullYear();
+  if (n.getMonth() < d.getMonth() || (n.getMonth() === d.getMonth() && n.getDate() < d.getDate())) y--;
+  if (y < 0) return '';
+  const m10 = y % 10, m100 = y % 100;
+  const w = (m10 === 1 && m100 !== 11) ? 'год' : (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) ? 'года' : 'лет';
+  return y + ' ' + w;
+}
+async function compress(file, max, square) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Не удалось открыть фото')); i.src = url; });
+    const iw = img.naturalWidth, ih = img.naturalHeight;
+    const cv = document.createElement('canvas');
+    const ctx = cv.getContext('2d');
+    if (square) {
+      const side = Math.min(iw, ih), size = Math.min(max, side);
+      cv.width = cv.height = size;
+      ctx.drawImage(img, (iw - side) / 2, (ih - side) / 2, side, side, 0, 0, size, size);
+    } else {
+      const k = Math.min(1, max / Math.max(iw, ih));
+      cv.width = Math.max(1, Math.round(iw * k)); cv.height = Math.max(1, Math.round(ih * k));
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    }
+    return cv.toDataURL('image/jpeg', 0.82);
+  } finally { URL.revokeObjectURL(url); }
+}
+async function uploadPhoto(kidId, file, max, square) {
+  const data = await compress(file, max, square);
+  return (await api('POST', '/api/photos', { kidId, data })).id;
+}
+
 /* ---------- состояние ---------- */
 let state = {
   kids: [], groups: [], kom: {}, parents: [], rev: 0, session: null,
@@ -33,6 +70,8 @@ let state = {
 let ready = false;
 let status = { setup: false, needCode: false };
 let draft = {};
+let draftPhotos = [];
+let uploading = 0;
 let fresh = {}; // только что созданные пароли (kidId -> пароль), живут до перезагрузки
 let toastT;
 function toast(t, ms) {
@@ -138,7 +177,7 @@ function render() {
   v.innerHTML = `
   <div class="card">
     <div class="top">
-      <div class="ava">${esc(c.name[0].toUpperCase())}</div>
+      ${avatarHtml(c, isP)}
       <div style="flex:1"><h2>${esc(c.name)}</h2><div class="lvl">${lvl[1]}</div>
         ${isP ? `<div class="lvl">${esc(gname)}</div>` : `<select class="sel" id="kg"><option value="">Без группы</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
       ${isP ? '' : '<button class="btn ghost" id="del">удалить</button>'}
@@ -151,12 +190,15 @@ function render() {
     ${next ? `<div style="margin-top:12px;font-size:12px;color:var(--mut)">До «${next[1]}» ещё ${next[0] - total} ⭐</div>
     <div style="height:8px;background:#f6e3ee;border-radius:9px;margin-top:4px"><div style="height:100%;width:${prog}%;background:linear-gradient(90deg,var(--pink2),var(--pink));border-radius:9px"></div></div>` : '<div style="margin-top:12px;color:var(--pink);font-weight:600">Максимальный уровень! 👑</div>'}
   </div>
+  ${infoCard(c, isP)}
   ${isP ? '' : `<div class="card">
     <h3>Оценить тренировку</h3>
     <input type="date" id="date" value="${todayStr()}">
     <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>✅ Был(а) на тренировке</span><input type="checkbox" id="here" checked style="width:26px;height:26px;accent-color:#e83e8c"></label>
     <div id="crits">${CRITERIA.map((cr) => `<div class="row"><span>${cr.name}</span>
       <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">★</button>`).join('')}</div></div>`).join('')}</div>
+    <div class="row" style="border:0;padding-bottom:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto">📷 Добавить фото</button><span class="up" id="upl"></span></div>
+    <div class="thumbs" id="dph">${draftThumbs()}</div>
     <input type="text" id="note" placeholder="Комментарий (необязательно)" maxlength="120">
     <button class="btn" id="saveS">Сохранить оценки</button>
   </div>
@@ -168,9 +210,40 @@ function render() {
       return `<div class="hist"><div class="hh"><b>${fmt(s.date)}</b>${s.present === false ? '<span class="badge end">не был(а)</span>' : starsRO(sum(s) / CRITERIA.length)}</div>
       <div class="crit">${s.present === false ? '' : CRITERIA.map((cr) => cr.name.split(' ')[0] + ' ' + s.r[cr.id] + '★').join(' · ')}</div>
       ${s.note ? `<div class="note">💬 ${esc(s.note)}</div>` : ''}
+      ${(s.photos || []).length ? `<div class="thumbs">${s.photos.map((id) => `<img class="thumb" loading="lazy" data-full="${id}" src="${photoUrl(id)}" alt="Фото тренировки">`).join('')}</div>` : ''}
       ${isP ? '' : `<button class="btn ghost" data-rm="${i}">убрать</button>`}</div>`;
     }).join('') : '<div class="empty">Пока нет оценок</div>'}
   </div>`;
+}
+
+function avatarHtml(c, isP) {
+  const inner = c.avatar ? `<img src="${photoUrl(c.avatar)}" alt="">` : esc(c.name[0].toUpperCase());
+  return isP ? `<div class="ava">${inner}</div>`
+    : `<button class="ava avab" id="avBtn" aria-label="Сменить фото ребёнка">${inner}<span class="cam">📷</span></button>`;
+}
+function infoCard(c, isP) {
+  const phone = (c.phone || '').trim();
+  if (isP) {
+    const rows = [];
+    if (c.birth) rows.push(['Дата рождения', fmt(c.birth) + ' ' + new Date(c.birth + 'T00:00').getFullYear() + (ageText(c.birth) ? ' · ' + ageText(c.birth) : '')]);
+    if (c.parent) rows.push(['Родитель', esc(c.parent)]);
+    if (phone) rows.push(['Телефон', esc(phone)]);
+    return rows.length ? '<div class="card"><h3>О ребёнке</h3>' + rows.map((r) => `<div class="irow"><span>${r[0]}</span><span>${r[1]}</span></div>`).join('') + '</div>' : '';
+  }
+  return `<div class="card"><h3>ℹ️ О ребёнке</h3>
+    <div class="note">Имя</div><input type="text" id="iName" value="${esc(c.name)}" maxlength="40" style="margin-top:4px">
+    <div class="note" style="margin-top:10px">Дата рождения${c.birth && ageText(c.birth) ? ' · ' + ageText(c.birth) : ''}</div><input type="date" id="iBirth" value="${esc(c.birth || '')}" style="margin-top:4px">
+    <div class="note" style="margin-top:10px">Имя родителя</div><input type="text" id="iParent" value="${esc(c.parent || '')}" maxlength="60" style="margin-top:4px">
+    <div class="note" style="margin-top:10px">Телефон родителя${phone ? ` · <a href="tel:${esc(phone.replace(/[^0-9+]/g, ''))}" style="color:var(--pink)">позвонить</a>` : ''}</div><input type="tel" id="iPhone" value="${esc(phone)}" maxlength="30" style="margin-top:4px">
+    ${c.avatar ? '<button class="btn ghost" id="avRm" style="margin-top:10px">убрать фото профиля</button>' : ''}
+  </div>`;
+}
+function draftThumbs() {
+  return draftPhotos.map((id, i) => `<div class="tb"><img class="thumb" data-full="${id}" src="${photoUrl(id)}" alt=""><button class="x" data-dx="${i}" aria-label="Убрать фото">✕</button></div>`).join('');
+}
+function refreshDraft() {
+  const d = $('#dph'); if (d) d.innerHTML = draftThumbs();
+  const u = $('#upl'); if (u) u.textContent = uploading ? '⏳ загружаю…' : '';
 }
 
 function gnTitle(cap) {
@@ -315,8 +388,8 @@ document.addEventListener('click', async (e) => {
   const t = e.target, id = t.id;
   const c = state.kids[state.active];
   const b = t.closest('button');
-  if (t.closest('.tab[data-i]')) { state.active = +t.closest('.tab').dataset.i; draft = {}; render(); return; }
-  if (id === 'addBtn') { $('#newName').value = ''; $('#nLogin').value = ''; $('#nPass').value = ''; $('#dlg').showModal(); return; }
+  if (t.closest('.tab[data-i]')) { state.active = +t.closest('.tab').dataset.i; draft = {}; draftPhotos = []; render(); return; }
+  if (id === 'addBtn') { $('#newName').value = ''; $('#nBirth').value = ''; $('#nParent').value = ''; $('#nPhone').value = ''; $('#nLogin').value = ''; $('#nPass').value = ''; $('#dlg').showModal(); return; }
   if (t.classList.contains('star') && t.dataset.v) {
     draft[t.parentNode.dataset.c] = +t.dataset.v;
     t.parentNode.querySelectorAll('.star').forEach((s) => s.classList.toggle('f', +s.dataset.v <= +t.dataset.v)); return;
@@ -324,12 +397,13 @@ document.addEventListener('click', async (e) => {
   if (id === 'saveS') {
     const here = $('#here').checked;
     if (here && CRITERIA.some((x) => !draft[x.id])) { toast('Поставь звёзды за все пункты'); return; }
+    if (uploading) { toast('Фото ещё загружается…'); return; }
     const date = $('#date').value;
     if (!date) { toast('Выбери дату'); return; }
     c.sessions = c.sessions.filter((s) => s.date !== date);
-    c.sessions.push({ date, present: here, r: here ? { ...draft } : {}, note: $('#note').value.trim() });
+    c.sessions.push({ date, present: here, r: here ? { ...draft } : {}, note: $('#note').value.trim(), photos: draftPhotos.slice() });
     c.sessions.sort((a, z) => a.date.localeCompare(z.date));
-    const n = here ? sum({ r: draft }) : 0; draft = {}; save(); render();
+    const n = here ? sum({ r: draft }) : 0; draft = {}; draftPhotos = []; save(); render();
     toast(here ? 'Сохранено! +' + n + ' ⭐' : 'Отмечено: не был(а)'); return;
   }
   if (t.dataset.rm !== undefined) { c.sessions.splice(+t.dataset.rm, 1); save(); render(); return; }
@@ -341,6 +415,11 @@ document.addEventListener('click', async (e) => {
     } else { t.dataset.sure = 1; t.textContent = 'точно удалить?'; }
     return;
   }
+  if (id === 'avBtn') { $('#fAvatar').click(); return; }
+  if (id === 'avRm') { c.avatar = null; save(); render(); toast('Фото профиля убрано'); return; }
+  if (id === 'phBtn') { $('#fPhotos').click(); return; }
+  if (t.dataset.dx !== undefined) { draftPhotos.splice(+t.dataset.dx, 1); refreshDraft(); return; }
+  if (t.classList.contains('thumb') && t.dataset.full) { $('#imgBig').src = photoUrl(t.dataset.full); $('#imgDlg').showModal(); return; }
   if (id === 'pGen') { $('#pPass').value = genPw(); return; }
   if (id === 'pGenNew') { $('#pNew').value = genPw(); return; }
   if (id === 'pAdd') { await mkParent(c, $('#pLogin').value.trim(), $('#pPass').value.trim()); return; }
@@ -365,7 +444,38 @@ document.addEventListener('click', async (e) => {
     save(); render();
   }
 });
-document.addEventListener('change', (e) => {
+document.addEventListener('change', async (e) => {
+  const tid = e.target.id, kc = state.kids[state.active];
+  if (tid === 'iName') {
+    const v = e.target.value.trim(); if (!v) { e.target.value = kc.name; return; }
+    kc.name = v; save(); render(); return;
+  }
+  if (tid === 'iBirth') { kc.birth = e.target.value || ''; save(); render(); return; }
+  if (tid === 'iParent') { kc.parent = e.target.value.trim(); save(); return; }
+  if (tid === 'iPhone') {
+    const v = e.target.value.trim();
+    if (!PHONE_RE.test(v)) { toast('Телефон: только цифры, +, пробелы, скобки и дефис', 3000); e.target.value = kc.phone || ''; return; }
+    kc.phone = v; save(); render(); return;
+  }
+  if (tid === 'fAvatar') {
+    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+    toast('Загружаю фото…', 5000);
+    try { kc.avatar = await uploadPhoto(kc.id, f, 320, true); save(); render(); toast('Фото профиля обновлено'); }
+    catch (err) { toast(err.message, 3500); }
+    return;
+  }
+  if (tid === 'fPhotos') {
+    const files = [...e.target.files]; e.target.value = ''; if (!files.length) return;
+    const kid = kc.id;
+    for (const f of files) {
+      if (draftPhotos.length + uploading >= 6) { toast('Не больше 6 фото за тренировку'); break; }
+      uploading++; refreshDraft();
+      try { const pid = await uploadPhoto(kid, f, 1280, false); if (state.kids[state.active] && state.kids[state.active].id === kid) draftPhotos.push(pid); }
+      catch (err) { toast(err.message, 3500); }
+      finally { uploading--; refreshDraft(); }
+    }
+    return;
+  }
   if (e.target.id === 'here') $('#crits').hidden = !e.target.checked;
   if (e.target.id === 'kg') { state.kids[state.active].gid = e.target.value || null; save(); render(); toast('Группа изменена'); }
 });
@@ -373,13 +483,19 @@ document.addEventListener('change', (e) => {
 $('#addForm').addEventListener('submit', async () => {
   const n = $('#newName').value.trim(), l = $('#nLogin').value.trim(), p = $('#nPass').value.trim();
   if (!n) return;
-  const kid = { id: rid(), name: n, gid: (state.group !== 'all' && state.group !== 'none') ? state.group : null, sessions: [] };
+  const ph = $('#nPhone').value.trim();
+  if (!PHONE_RE.test(ph)) { toast('Телефон: только цифры, +, пробелы, скобки и дефис', 3000); return; }
+  const kid = {
+    id: rid(), name: n, gid: (state.group !== 'all' && state.group !== 'none') ? state.group : null,
+    birth: $('#nBirth').value || '', parent: $('#nParent').value.trim(), phone: ph, avatar: null, sessions: [],
+  };
   state.kids.push(kid); state.active = state.kids.length - 1; draft = {}; save(); render();
   if (l || p) await mkParent(kid, l, p);
 });
 $('#nGen').onclick = () => { $('#nPass').value = genPw(); };
 $('#addCancel').onclick = () => $('#dlg').close();
-['#dlg', '#gdlg', '#pwDlg', '#outDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
+$('#imgClose').onclick = () => $('#imgDlg').close();
+['#dlg', '#gdlg', '#pwDlg', '#outDlg', '#imgDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
 
 $('#burger').onclick = () => { kOpen(false); menuOpen($('#menu').hidden); };
 $('#keys').onclick = () => { menuOpen(false); kOpen($('#kmenu').hidden); };

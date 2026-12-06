@@ -152,3 +152,78 @@ test('после 8 неверных попыток вход блокируетс
   assert.equal(last.status, 429);
   assert.equal((await c('POST', '/api/login', { login: 'coach', password: 'secret1' })).status, 200); // другой логин не блокируется
 });
+
+// ---------- данные ребёнка и фото ----------
+const fakeJpeg = () => 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 7)]).toString('base64');
+async function rawGet(url, sid) {
+  const r = await fetch(BASE + url, { headers: sid ? { Cookie: sid } : {} });
+  return { status: r.status, type: r.headers.get('content-type'), len: (await r.arrayBuffer()).byteLength };
+}
+
+test('данные ребёнка: дата рождения, родитель, телефон проверяются', async () => {
+  const c = client();
+  await c('POST', '/api/login', { login: 'coach', password: 'secret1' });
+  const st = (await c('GET', '/api/state')).body;
+  const mk = (patch) => ({ rev: st.rev, groups: st.groups, kom: st.kom, kids: [{ id: 'kidx', name: 'Лена', gid: null, sessions: [], ...patch }] });
+  const ok = await c('PUT', '/api/state', mk({ birth: '2016-05-04', parent: 'Анна', phone: '+49 (170) 123-45' }));
+  assert.equal(ok.status, 200);
+  const back = (await c('GET', '/api/state')).body.kids[0];
+  assert.deepEqual([back.birth, back.parent, back.phone], ['2016-05-04', 'Анна', '+49 (170) 123-45']);
+  const rev = ok.body.rev;
+  assert.equal((await c('PUT', '/api/state', { ...mk({ phone: 'abc; drop table' }), rev })).status, 400);
+  assert.equal((await c('PUT', '/api/state', { ...mk({ birth: '2999-01-01' }), rev })).status, 400);
+  assert.equal((await c('PUT', '/api/state', { ...mk({ birth: '2016-02-31' }), rev })).status, 400);
+  assert.equal((await c('PUT', '/api/state', { ...mk({ parent: 'x'.repeat(61) }), rev })).status, 400);
+});
+
+test('фото: загрузка, доступ родителю только к своему ребёнку, фото привязываются к тренировке', async () => {
+  const coach = client();
+  await coach('POST', '/api/login', { login: 'coach', password: 'secret1' });
+  let st = (await coach('GET', '/api/state')).body;
+  // два ребёнка и доступ родителю первого
+  const put = await coach('PUT', '/api/state', {
+    rev: st.rev, groups: st.groups, kom: {},
+    kids: [{ id: 'ka', name: 'Аня', gid: null, sessions: [] }, { id: 'kb', name: 'Белла', gid: null, sessions: [] }],
+  });
+  assert.equal(put.status, 200);
+  assert.equal((await coach('POST', '/api/parents', { kidId: 'ka', login: 'mamaA', password: 'pass-aaa' })).status, 200);
+
+  // загрузка: только JPEG, только для существующего ребёнка
+  assert.equal((await coach('POST', '/api/photos', { kidId: 'ka', data: 'data:image/png;base64,AAAA' })).status, 400);
+  assert.equal((await coach('POST', '/api/photos', { kidId: 'nope', data: fakeJpeg() })).status, 400);
+  const notJpeg = 'data:image/jpeg;base64,' + Buffer.alloc(300, 1).toString('base64');
+  assert.equal((await coach('POST', '/api/photos', { kidId: 'ka', data: notJpeg })).status, 400);
+  const pa = (await coach('POST', '/api/photos', { kidId: 'ka', data: fakeJpeg() })).body.id;
+  const pb = (await coach('POST', '/api/photos', { kidId: 'kb', data: fakeJpeg() })).body.id;
+  assert.match(pa, /^[a-f0-9]{32}$/);
+
+  // привязка к тренировке и аватару; чужие/выдуманные id вырезаются
+  const s2 = (await coach('GET', '/api/state')).body;
+  const withPhotos = {
+    rev: s2.rev, groups: s2.groups, kom: {},
+    kids: [
+      { id: 'ka', name: 'Аня', gid: null, avatar: pa, sessions: [{ date: '2026-12-02', present: true, r: crit(4), note: '', photos: [pa, pb, 'f'.repeat(32), 'bad'] }] },
+      { id: 'kb', name: 'Белла', gid: null, sessions: [] },
+    ],
+  };
+  assert.equal((await coach('PUT', '/api/state', withPhotos)).status, 200);
+  const saved = (await coach('GET', '/api/state')).body.kids[0];
+  assert.equal(saved.avatar, pa);
+  assert.deepEqual(saved.sessions[0].photos, [pa]); // чужое фото pb и выдуманные не попали
+
+  // доступ к файлам
+  const parent = client(); await parent('POST', '/api/login', { login: 'mamaA', password: 'pass-aaa' });
+  const sid = (await (async () => {
+    const r = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: 'mamaA', password: 'pass-aaa' }) });
+    return r.headers.get('set-cookie').split(';')[0];
+  })());
+  const own = await rawGet('/api/photos/' + pa, sid);
+  assert.deepEqual([own.status, own.type], [200, 'image/jpeg']);
+  assert.equal((await rawGet('/api/photos/' + pb, sid)).status, 404); // чужого ребёнка
+  assert.equal((await rawGet('/api/photos/' + pa)).status, 401); // без входа
+  // родитель не может загружать
+  assert.equal((await parent('POST', '/api/photos', { kidId: 'ka', data: fakeJpeg() })).status, 403);
+  // родитель видит свои фото в состоянии
+  const ps = (await parent('GET', '/api/state')).body;
+  assert.equal(ps.kid.sessions[0].photos[0], pa);
+});

@@ -28,6 +28,10 @@
   <form id="addForm" method="dialog">
     <h3>Новая гимнастка</h3>
     <input type="text" id="newName" placeholder="Имя ребёнка" required maxlength="40" autocomplete="off">
+    <div class="note" style="margin-top:12px">Дата рождения</div>
+    <input type="date" id="nBirth" style="margin-top:4px">
+    <input type="text" id="nParent" placeholder="Имя родителя" maxlength="60" autocomplete="off">
+    <input type="tel" id="nPhone" placeholder="Телефон родителя" maxlength="30" autocomplete="off">
     <div class="note" style="margin-top:12px">🔑 Доступ для родителя (можно создать позже)</div>
     <input type="text" id="nLogin" placeholder="Логин родителя" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
     <input type="text" id="nPass" placeholder="Пароль (от 6 символов)" maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
@@ -61,6 +65,12 @@
   <button class="btn sec" id="outNo">Остаться</button>
 </dialog>
 
+<dialog id="imgDlg" class="imgdlg">
+  <img id="imgBig" alt="">
+  <button class="btn sec" id="imgClose" type="button">Закрыть</button>
+</dialog>
+<input type="file" id="fAvatar" accept="image/*" hidden>
+<input type="file" id="fPhotos" accept="image/*" multiple hidden>
 <div class="ov" id="ov" hidden></div>
 <div class="cloud" id="menu" hidden></div>
 <div class="cloud r" id="kmenu" hidden></div>

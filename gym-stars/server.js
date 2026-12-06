@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS app(
   rev INTEGER NOT NULL,
   data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS photos(
+  id TEXT PRIMARY KEY,
+  kid_id TEXT NOT NULL,
+  data BLOB NOT NULL,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS photos_kid ON photos(kid_id);
 INSERT OR IGNORE INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}');
 `);
 
@@ -56,6 +63,7 @@ const ID = /^[A-Za-z0-9_-]{2,40}$/;
 const LOGIN = /^[\p{L}\p{N}._-]{3,30}$/u;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const CRIT = ['eff', 'toes', 'tech', 'conc'];
+const PID = /^[a-f0-9]{32}$/;
 const isStr = (v, max) => typeof v === 'string' && v.length <= max;
 
 async function hashPw(pw, saltHex) {
@@ -83,6 +91,26 @@ function checkPass(p) {
   }
   return p;
 }
+
+function cleanText(v, max, what) {
+  if (v === undefined || v === null) return '';
+  if (typeof v !== 'string' || v.length > max) throw bad(`${what}: слишком длинно`);
+  return v.trim();
+}
+function cleanPhone(v) {
+  const t = cleanText(v, 30, 'Телефон');
+  if (!/^[0-9+()\-\s]*$/.test(t)) throw bad('Телефон: только цифры, +, пробелы, скобки и дефис');
+  return t;
+}
+function cleanBirth(v) {
+  if (v === undefined || v === null || v === '') return '';
+  if (typeof v !== 'string' || !DATE.test(v)) throw bad('Неверная дата рождения');
+  const d = new Date(v + 'T00:00:00Z');
+  if (Number.isNaN(+d) || d.toISOString().slice(0, 10) !== v || d > new Date() || v < '1990-01-01') throw bad('Неверная дата рождения');
+  return v;
+}
+const photoOk = (id, kidId) => typeof id === 'string' && PID.test(id)
+  && (db.prepare('SELECT kid_id FROM photos WHERE id=?').get(id) || {}).kid_id === kidId;
 
 /* ---------- ограничение попыток входа ---------- */
 const fails = new Map();
@@ -159,16 +187,21 @@ function cleanState(b) {
     const sessions = k.sessions.map((s) => {
       if (!s || !DATE.test(s.date)) throw bad('Неверная дата');
       const note = isStr(s.note, 200) ? s.note.trim() : '';
-      if (s.present === false) return { date: s.date, present: false, r: {}, note };
+      const photos = Array.isArray(s.photos) ? s.photos.filter((id) => photoOk(id, k.id)).slice(0, 6) : [];
+      if (s.present === false) return { date: s.date, present: false, r: {}, note, photos };
       const r = {};
       for (const c of CRIT) {
         const v = s.r && s.r[c];
         if (!Number.isInteger(v) || v < 1 || v > 5) throw bad('Оценка должна быть от 1 до 5');
         r[c] = v;
       }
-      return { date: s.date, present: true, r, note };
+      return { date: s.date, present: true, r, note, photos };
     });
-    kids.push({ id: k.id, name: k.name.trim(), gid: gids.has(k.gid) ? k.gid : null, sessions });
+    kids.push({
+      id: k.id, name: k.name.trim(), gid: gids.has(k.gid) ? k.gid : null,
+      birth: cleanBirth(k.birth), parent: cleanText(k.parent, 60, 'Имя родителя'), phone: cleanPhone(k.phone),
+      avatar: photoOk(k.avatar, k.id) ? k.avatar : null, sessions,
+    });
   }
   const kom = {};
   const entries = Object.entries(b.kom && typeof b.kom === 'object' ? b.kom : {});
@@ -189,12 +222,12 @@ function send(res, status, body, headers = {}) {
   });
   res.end(isObj ? JSON.stringify(body) : body);
 }
-function readBody(req) {
+function readBody(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let n = 0; const chunks = [];
     req.on('data', (c) => {
       n += c.length;
-      if (n > MAX_BODY) { reject(httpErr(413, 'Слишком большой запрос')); req.destroy(); return; }
+      if (n > max) { reject(httpErr(413, 'Слишком большой запрос')); req.destroy(); return; }
       chunks.push(c);
     });
     req.on('end', () => {
@@ -332,6 +365,34 @@ async function route(req, res, url) {
     return send(res, 200, { ok: true });
   }
 
+  if (p === '/api/photos' && m === 'POST') {
+    needCoach(currentUser(req));
+    const b = await readBody(req, 3_000_000);
+    if (!isStr(b.kidId, 40) || !getApp().data.kids.some((k) => k.id === b.kidId)) throw bad('Ребёнок не найден');
+    const mt = typeof b.data === 'string' && b.data.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/);
+    if (!mt) throw bad('Нужна картинка JPEG');
+    const buf = Buffer.from(mt[1], 'base64');
+    if (buf.length < 100 || buf.length > 1_500_000) throw bad('Фото слишком большое');
+    if (!(buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)) throw bad('Это не JPEG');
+    if (db.prepare('SELECT COUNT(*) AS n FROM photos WHERE kid_id=?').get(b.kidId).n >= 500) throw httpErr(429, 'Слишком много фото у одного ребёнка');
+    const id = crypto.randomBytes(16).toString('hex');
+    db.prepare('INSERT INTO photos(id,kid_id,data,created) VALUES(?,?,?,?)').run(id, b.kidId, buf, Date.now());
+    return send(res, 200, { id });
+  }
+
+  const ph = p.match(/^\/api\/photos\/([a-f0-9]{32})$/);
+  if (ph && m === 'GET') {
+    const u = currentUser(req);
+    if (!u) throw httpErr(401, 'Нужен вход');
+    const row = db.prepare('SELECT kid_id,data FROM photos WHERE id=?').get(ph[1]);
+    if (!row || (u.role === 'parent' && u.kid_id !== row.kid_id)) throw httpErr(404, 'Не найдено');
+    res.writeHead(200, {
+      'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400',
+      'X-Content-Type-Options': 'nosniff', 'Content-Length': row.data.length,
+    });
+    return res.end(Buffer.from(row.data));
+  }
+
   const pm = p.match(/^\/api\/parents\/([A-Za-z0-9_-]{2,40})(\/password)?$/);
   if (pm) {
     needCoach(currentUser(req));
@@ -369,7 +430,7 @@ const MIME = {
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
 };
 const SEC = {
-  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
@@ -406,6 +467,16 @@ const server = http.createServer(async (req, res) => {
 // уборка: старые сессии и записи о неудачных входах
 function cleanup() {
   db.prepare('DELETE FROM sessions WHERE created<?').run(Date.now() - SESSION_MS);
+  // фото, на которые больше нет ссылок (удалённый ребёнок, убранная тренировка), стираем через час
+  const used = new Set();
+  for (const k of getApp().data.kids) {
+    if (k.avatar) used.add(k.avatar);
+    for (const s of k.sessions) for (const id of s.photos || []) used.add(id);
+  }
+  const old = Date.now() - 3600 * 1000;
+  for (const r of db.prepare('SELECT id FROM photos WHERE created<?').all(old)) {
+    if (!used.has(r.id)) db.prepare('DELETE FROM photos WHERE id=?').run(r.id);
+  }
   for (const [k, f] of fails) if (f.until <= Date.now()) fails.delete(k);
 }
 cleanup();
