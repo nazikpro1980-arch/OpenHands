@@ -295,3 +295,35 @@ test('чат: переписка удаляется вместе с ребёнк
   assert.equal((await coach('PUT', '/api/state', { rev: st.rev, groups: st.groups, kom: {}, kids: st.kids.filter((k) => k.id !== 'cb') })).status, 200);
   assert.equal((await coach('GET', '/api/chat/summary')).body.threads.some((t) => t.kidId === 'cb'), false);
 });
+
+test('главный тренер выдаёт доступы другим тренерам', async () => {
+  const boss = client();
+  await boss('POST', '/api/login', { login: 'coach', password: 'secret1' });
+  const st = (await boss('GET', '/api/state')).body;
+  assert.equal(st.admin, true);
+  assert.deepEqual(st.coaches, [{ login: 'coach', admin: true }]);
+
+  assert.equal((await boss('POST', '/api/coaches', { login: 'ab', password: 'secret1' })).status, 400);
+  assert.equal((await boss('POST', '/api/coaches', { login: 'anna', password: '123' })).status, 400);
+  assert.equal((await boss('POST', '/api/coaches', { login: 'anna', password: 'anna-pass1' })).status, 200);
+  assert.equal((await boss('POST', '/api/coaches', { login: 'ANNA', password: 'anna-pass1' })).status, 409);
+
+  const anna = client();
+  assert.equal((await anna('POST', '/api/login', { login: 'anna', password: 'anna-pass1' })).status, 200);
+  const as = (await anna('GET', '/api/state')).body;
+  assert.equal(as.role, 'coach'); assert.equal(as.admin, false); assert.equal(as.coaches, undefined);
+  assert.equal((await anna('PUT', '/api/state', { rev: as.rev, groups: as.groups, kom: as.kom, kids: as.kids })).status, 200); // работает с данными
+  assert.equal((await anna('POST', '/api/coaches', { login: 'bob1', password: 'secret1' })).status, 403);
+  assert.equal((await anna('DELETE', '/api/coaches/coach')).status, 403);
+  assert.equal((await anna('PUT', '/api/coaches/coach/password', { password: 'hacked1' })).status, 403);
+
+  assert.equal((await boss('DELETE', '/api/coaches/coach')).status, 403); // себя и главного удалить нельзя
+  assert.equal((await boss('PUT', '/api/coaches/anna/password', { password: 'new-pass1' })).status, 200);
+  assert.equal((await anna('GET', '/api/state')).status, 401); // старый вход закрыт
+  assert.equal((await client()('POST', '/api/login', { login: 'anna', password: 'anna-pass1' })).status, 401);
+  assert.equal((await client()('POST', '/api/login', { login: 'anna', password: 'new-pass1' })).status, 200);
+
+  assert.equal((await boss('DELETE', '/api/coaches/anna')).status, 200);
+  assert.equal((await client()('POST', '/api/login', { login: 'anna', password: 'new-pass1' })).status, 401);
+  assert.equal((await boss('DELETE', '/api/coaches/anna')).status, 404);
+});

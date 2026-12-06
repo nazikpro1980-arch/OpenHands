@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS msg_kid ON messages(kid_id,id);
 INSERT OR IGNORE INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}');
 `);
+if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'is_admin')) {
+  db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
+  // уже существующий первый тренер становится главным
+  db.exec("UPDATE users SET is_admin=1 WHERE id=(SELECT MIN(id) FROM users WHERE role='coach')");
+}
 
 /* ---------- утилиты ---------- */
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -159,7 +164,7 @@ function currentUser(req) {
   const t = parseCookies(req).sid;
   if (!t) return null;
   const row = db.prepare(
-    'SELECT u.id,u.role,u.login,u.kid_id,s.created FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?'
+    'SELECT u.id,u.role,u.login,u.kid_id,u.is_admin,s.created FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?'
   ).get(sha(t));
   if (!row) return null;
   if (Date.now() - row.created > SESSION_MS) {
@@ -248,6 +253,11 @@ function readBody(req, max = MAX_BODY) {
     req.on('error', reject);
   });
 }
+const needAdmin = (u) => {
+  needCoach(u);
+  if (!u.is_admin) throw httpErr(403, 'Только для главного тренера');
+  return u;
+};
 const needCoach = (u) => {
   if (!u) throw httpErr(401, 'Нужен вход');
   if (u.role !== 'coach') throw httpErr(403, 'Только для тренера');
@@ -302,7 +312,7 @@ async function route(req, res, url) {
     const l = checkLogin(b.login);
     const pw = checkPass(b.password);
     const { salt, hash } = await hashPw(pw);
-    const r = db.prepare("INSERT INTO users(role,login,salt,hash) VALUES('coach',?,?,?)").run(l, salt, hash);
+    const r = db.prepare("INSERT INTO users(role,login,salt,hash,is_admin) VALUES('coach',?,?,?,1)").run(l, salt, hash);
     const gid = () => 'g' + crypto.randomBytes(4).toString('hex');
     db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify({
       kids: [], groups: [{ id: gid(), name: 'Младшая' }, { id: gid(), name: 'Старшая' }], kom: {},
@@ -330,7 +340,10 @@ async function route(req, res, url) {
     if (u.role === 'coach') {
       const parents = db.prepare("SELECT kid_id AS kidId, login FROM users WHERE role='parent'").all()
         .map((r) => ({ kidId: r.kidId, login: r.login }));
-      return send(res, 200, { role: 'coach', login: u.login, rev, ...data, parents });
+      const coaches = u.is_admin
+        ? db.prepare("SELECT login, is_admin AS admin FROM users WHERE role='coach' ORDER BY is_admin DESC, id").all().map((r) => ({ login: r.login, admin: !!r.admin }))
+        : undefined;
+      return send(res, 200, { role: 'coach', login: u.login, admin: !!u.is_admin, rev, ...data, parents, coaches });
     }
     const kid = data.kids.find((k) => k.id === u.kid_id);
     if (!kid) throw httpErr(404, 'Ребёнок не найден');
@@ -377,6 +390,37 @@ async function route(req, res, url) {
     const { salt, hash } = await hashPw(pw);
     db.prepare("INSERT INTO users(role,login,salt,hash,kid_id) VALUES('parent',?,?,?,?)").run(l, salt, hash, b.kidId);
     return send(res, 200, { ok: true });
+  }
+
+  if (p === '/api/coaches' && m === 'POST') {
+    needAdmin(currentUser(req));
+    const b = await readBody(req);
+    const l = checkLogin(b.login);
+    const pw = checkPass(b.password);
+    if (db.prepare('SELECT 1 FROM users WHERE login=?').get(l)) throw httpErr(409, 'Такой логин уже занят');
+    const { salt, hash } = await hashPw(pw);
+    db.prepare("INSERT INTO users(role,login,salt,hash) VALUES('coach',?,?,?)").run(l, salt, hash);
+    return send(res, 200, { ok: true });
+  }
+
+  const com = p.match(/^\/api\/coaches\/([^/]{3,30})(\/password)?$/);
+  if (com) {
+    const me = needAdmin(currentUser(req));
+    let login; try { login = decodeURIComponent(com[1]); } catch { throw bad('Неверный путь'); }
+    const row = db.prepare("SELECT id,is_admin FROM users WHERE role='coach' AND login=?").get(login);
+    if (!row) throw httpErr(404, 'Тренер не найден');
+    if (row.id === me.id || row.is_admin) throw httpErr(403, 'Главного тренера менять нельзя');
+    if (m === 'DELETE' && !com[2]) {
+      db.prepare('DELETE FROM users WHERE id=?').run(row.id);
+      return send(res, 200, { ok: true });
+    }
+    if (m === 'PUT' && com[2]) {
+      const b = await readBody(req);
+      const { salt, hash } = await hashPw(checkPass(b.password));
+      db.prepare('UPDATE users SET salt=?,hash=? WHERE id=?').run(salt, hash, row.id);
+      db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id);
+      return send(res, 200, { ok: true });
+    }
   }
 
   if (p === '/api/chat/summary' && m === 'GET') {

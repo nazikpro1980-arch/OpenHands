@@ -63,7 +63,7 @@ async function uploadPhoto(kidId, file, max, square) {
 
 /* ---------- состояние ---------- */
 let state = {
-  kids: [], groups: [], kom: {}, parents: [], rev: 0, session: null,
+  kids: [], groups: [], kom: {}, parents: [], coaches: [], rev: 0, session: null,
   active: 0, group: 'all', view: 'kids', month: todayStr().slice(0, 7),
 };
 let ready = false;
@@ -71,6 +71,7 @@ let status = { setup: false, needCode: false };
 let draft = {};
 let draftPhotos = [];
 let uploading = 0;
+let freshC = {}, coachSure = null;
 let fresh = {}; // только что созданные пароли (kidId -> пароль), живут до перезагрузки
 let toastT;
 function toast(t, ms) {
@@ -91,7 +92,7 @@ async function api(method, url, body) {
 }
 function applyServer(j) {
   if (j.role === 'coach') {
-    Object.assign(state, { kids: j.kids, groups: j.groups, kom: j.kom, parents: j.parents, rev: j.rev, session: { role: 'coach', login: j.login } });
+    Object.assign(state, { kids: j.kids, groups: j.groups, kom: j.kom, parents: j.parents, rev: j.rev, coaches: j.coaches || [], session: { role: 'coach', login: j.login, admin: !!j.admin } });
   } else {
     Object.assign(state, { kids: [j.kid], groups: j.group ? [j.group] : [], kom: {}, parents: [], session: { role: 'parent', kidId: j.kid.id } });
     state.active = 0;
@@ -381,11 +382,27 @@ function openG(id) {
   menuOpen(false); $('#gdlg').showModal();
 }
 /* ---------- облачко доступов ---------- */
+function coachesHtml() {
+  const at = 'maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
+  const others = state.coaches.filter((c) => !c.admin);
+  return `<h5>${T('Тренеры')}</h5>`
+    + others.map((c) => `<div class="kr"><div class="kn"><b>${esc(c.login)}</b>${freshC[c.login] ? `<div class="cred">${esc(freshC[c.login])}</div>` : ''}</div>
+      ${freshC[c.login] ? `<button class="ge" data-ccopy="${esc(c.login)}" aria-label="${T('Копировать')}">📋</button>` : `<button class="ge" data-cgen="${esc(c.login)}" aria-label="${T('Новый пароль')}" title="${T('Новый пароль')}">🎲</button>`}
+      <button class="ge" data-cdel="${esc(c.login)}" aria-label="${T('Удалить')}">${coachSure === c.login ? '❓' : '🗑'}</button></div>`).join('')
+    + `<input type="text" id="cLogin" placeholder="${T('Логин тренера')}" maxlength="30" ${at.replace('maxlength="100" ', '')}>
+       <input type="text" id="cPass" placeholder="${T('Пароль (от {n} символов)', { n: MIN_PW })}" ${at}>
+       <div class="row2"><button class="gnew" id="cGen" type="button">🎲</button><button class="gnew" id="cAdd" type="button">${T('+ Добавить тренера')}</button></div>`;
+}
+async function coachApi(method, url, body, ok) {
+  try { await api(method, url, body); await loadState(); ok && ok(); renderKeys(); }
+  catch (err) { toast(err.message, 3500); }
+}
 function kOpen(o) { $('#kmenu').hidden = !o; ovSync(); if (o) renderKeys(); }
 function renderKeys() {
   const kids = [...state.kids].sort((a, b) => byName(a.name, b.name));
   $('#kmenu').innerHTML = `<h4>${T('🔑 Доступы')}</h4>
-   <div class="kr"><div class="kn"><b>${T('Тренер')}</b><div class="cred">${esc(state.session.login)}</div></div></div>`
+   <div class="kr"><div class="kn"><b>${T(state.session.admin ? 'Главный тренер' : 'Тренер')}</b><div class="cred">${esc(state.session.login)}</div></div></div>`
+  + (state.session.admin ? coachesHtml() : '')
   + (kids.length ? kids.map((c) => {
     const p = state.parents.find((x) => x.kidId === c.id);
     return `<div class="kr"><div class="kn"><b data-open="${esc(c.id)}">${esc(c.name)}</b>
@@ -535,6 +552,23 @@ $('#kmenu').addEventListener('click', async (e) => {
     const k = state.kids.find((c) => c.id === b.dataset.copy), pr = state.parents.find((x) => x.kidId === b.dataset.copy);
     try { await navigator.clipboard.writeText(T('{k}\nЛогин: {l}\nПароль: {p}', { k: k.name, l: pr.login, p: fresh[k.id] })); toast(T('Скопировано')); }
     catch { toast(T('Не удалось скопировать')); }
+  } else if (b.id === 'cGen') { $('#cPass').value = genPw();
+  } else if (b.id === 'cAdd') {
+    const l = $('#cLogin').value.trim(), p = $('#cPass').value.trim();
+    if (!l || p.length < MIN_PW) { toast(T('Нужны логин и пароль (от {n} символов)', { n: MIN_PW })); return; }
+    await coachApi('POST', '/api/coaches', { login: l, password: p }, () => { freshC[l] = p; toast(T('Тренер добавлен. Логин: {l} · пароль: {p}', { l, p }), 8000); });
+  } else if (b.dataset.cgen) {
+    const p = genPw(), l = b.dataset.cgen;
+    await coachApi('PUT', '/api/coaches/' + encodeURIComponent(l) + '/password', { password: p }, () => { freshC[l] = p; });
+  } else if (b.dataset.cdel) {
+    const l = b.dataset.cdel;
+    if (coachSure !== l) { coachSure = l; renderKeys(); return; }
+    coachSure = null;
+    await coachApi('DELETE', '/api/coaches/' + encodeURIComponent(l), null, () => { delete freshC[l]; toast(T('Тренер удалён')); });
+  } else if (b.dataset.ccopy) {
+    const l = b.dataset.ccopy;
+    try { await navigator.clipboard.writeText(T('{k}\nЛогин: {l}\nПароль: {p}', { k: T('Тренер'), l, p: freshC[l] })); toast(T('Скопировано')); }
+    catch { toast(T('Не удалось скопировать')); }
   } else if (b.id === 'myPw') { kOpen(false); $('#oldP').value = ''; $('#newP').value = ''; $('#pwErr').textContent = ''; $('#pwDlg').showModal(); }
 });
 
@@ -566,7 +600,7 @@ $('#outYes').onclick = async () => {
   $('#outDlg').close();
   await flush();
   try { await api('POST', '/api/logout'); } catch { /* всё равно выходим */ }
-  state.session = null; state.kids = []; state.parents = []; state.groups = []; state.kom = {}; fresh = {}; draft = {};
+  state.session = null; state.kids = []; state.parents = []; state.coaches = []; state.groups = []; state.kom = {}; fresh = {}; freshC = {}; coachSure = null; draft = {};
   try { status = await api('GET', '/api/status'); } catch { /* оставляем прежний */ }
   render();
 };
