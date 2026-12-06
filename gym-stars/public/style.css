@@ -203,3 +203,10 @@ dialog::backdrop{background:#0006}
 .th .tm{font-size:12px;color:var(--mut);text-align:right}
 .th .bdg{position:static;display:inline-block;margin-top:4px;border:0}
 @media(max-width:600px){.chatdlg{width:100vw;height:100dvh;border-radius:0}}
+
+.lang{display:inline-flex;gap:2px;background:#ffffff2e;border-radius:999px;padding:2px;margin-top:6px}
+.lang button{font:inherit;font-size:11px;font-weight:700;border:0;background:transparent;color:#fff;border-radius:999px;padding:3px 9px;cursor:pointer}
+.lang button.on{background:#fff;color:var(--pink)}
+.authc .lang{display:flex;justify-content:center;background:#f6e3ee;width:max-content;margin:14px auto 0}
+.authc .lang button{color:var(--mut)}
+.authc .lang button.on{background:var(--pink);color:#fff}

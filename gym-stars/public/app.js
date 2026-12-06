@@ -11,7 +11,8 @@ const MIN_PW = 6;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sum = (s) => Object.values(s.r).reduce((a, b) => a + b, 0);
-const fmt = (d) => new Date(d + 'T00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+const fmt = (d) => new Date(d + 'T00:00').toLocaleDateString(LOC(), { day: 'numeric', month: 'long' });
+const byName = (a, b) => a.localeCompare(b, LOC());
 const pad = (n) => String(n).padStart(2, '0');
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const starsRO = (n) => '<div class="stars small">' + [1, 2, 3, 4, 5].map((i) => `<span class="star ${i <= Math.round(n) ? 'f' : ''}">★</span>`).join('') + '</div>';
@@ -33,14 +34,12 @@ function ageText(b) {
   let y = n.getFullYear() - d.getFullYear();
   if (n.getMonth() < d.getMonth() || (n.getMonth() === d.getMonth() && n.getDate() < d.getDate())) y--;
   if (y < 0) return '';
-  const m10 = y % 10, m100 = y % 100;
-  const w = (m10 === 1 && m100 !== 11) ? 'год' : (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) ? 'года' : 'лет';
-  return y + ' ' + w;
+  return yearsText(y);
 }
 async function compress(file, max, square) {
   const url = URL.createObjectURL(file);
   try {
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Не удалось открыть фото')); i.src = url; });
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error(T('Не удалось открыть фото'))); i.src = url; });
     const iw = img.naturalWidth, ih = img.naturalHeight;
     const cv = document.createElement('canvas');
     const ctx = cv.getContext('2d');
@@ -84,10 +83,10 @@ async function api(method, url, body) {
   const opt = { method, credentials: 'same-origin', headers: {} };
   if (method !== 'GET') { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body || {}); }
   let r;
-  try { r = await fetch(url, opt); } catch { throw Object.assign(new Error('Нет связи с сервером'), { status: 0 }); }
+  try { r = await fetch(url, opt); } catch { throw Object.assign(new Error(T('Нет связи с сервером')), { status: 0 }); }
   let j = null;
   try { j = await r.json(); } catch { /* пусто */ }
-  if (!r.ok) throw Object.assign(new Error((j && j.error) || 'Ошибка ' + r.status), { status: r.status, data: j });
+  if (!r.ok) throw Object.assign(new Error(T((j && j.error) || 'Ошибка {n}', { n: r.status })), { status: r.status, data: j });
   return j;
 }
 function applyServer(j) {
@@ -108,7 +107,7 @@ function setCst(s) {
   const e = $('#cst');
   const coach = state.session && state.session.role === 'coach';
   e.hidden = !coach;
-  if (coach) e.textContent = { ok: '☁️ сохранено', wait: '⏳ сохраняю…', err: '⚠️ не сохранено — нажми, чтобы повторить' }[cst];
+  if (coach) e.textContent = T({ ok: '☁️ сохранено', wait: '⏳ сохраняю…', err: '⚠️ не сохранено — нажми, чтобы повторить' }[cst]);
 }
 function save() {
   if (!state.session || state.session.role !== 'coach') return;
@@ -127,7 +126,7 @@ async function flush() {
     } catch (e) {
       if (e.status === 409) {
         await loadState().catch(() => {});
-        toast('Данные изменились на другом устройстве — обновил. Повтори действие.', 4000);
+        toast(T('Данные изменились на другом устройстве — обновил. Повтори действие.'), 4000);
         render(); return false;
       }
       if (e.status === 401) { state.session = null; render(); return false; }
@@ -140,6 +139,17 @@ async function flush() {
   if (ok) setCst('ok');
   return ok;
 }
+function setLang(l) {
+  if (!LANGS[l] || l === lang) return;
+  lang = l;
+  try { localStorage.setItem('gym-lang', l); } catch { /* без хранилища */ }
+  applyStatic(); render();
+  if (!$('#menu').hidden) renderMenu();
+  if (!$('#kmenu').hidden) renderKeys();
+  if (!$('#bmenu').hidden) renderBell();
+  if ($('#chatDlg').open) { if (chat.kidId) { $('#chTitle').textContent = isCoach() ? ((state.kids.find((c) => c.id === chat.kidId) || {}).name || T('Переписка')) : T('Сообщения тренеру'); renderThread(false); } else { $('#chTitle').textContent = T('Сообщения'); renderChatList(); } }
+}
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-lang]'); if (b) setLang(b.dataset.lang); });
 $('#cst').onclick = () => { if (cst === 'err') flush(); };
 
 /* ---------- отрисовка ---------- */
@@ -160,15 +170,16 @@ function render() {
   if (isP) state.active = 0;
   if (state.group !== 'all' && state.group !== 'none' && !state.groups.some((g) => g.id === state.group)) state.group = 'all';
   const inG = (c) => state.group === 'all' || (state.group === 'none' ? !c.gid : c.gid === state.group);
-  const vis = isP ? [0] : k.map((c, i) => i).filter((i) => inG(k[i])).sort((a, b) => k[a].name.localeCompare(k[b].name, 'ru'));
+  const vis = isP ? [0] : k.map((c, i) => i).filter((i) => inG(k[i])).sort((a, b) => byName(k[a].name, k[b].name));
   if (!vis.includes(state.active)) state.active = vis[0] ?? 0;
-  $('#gname').textContent = isP ? 'Кабинет родителя' : 'Группа: ' + gnTitle(true);
+  $('#gname').textContent = isP ? T('Кабинет родителя') : T('Группа: {g}', { g: gnTitle(true) });
+  $('#hlang').innerHTML = langBar();
   $('#seg').hidden = isP;
-  $('#seg').innerHTML = `<button data-view="kids" class="${state.view === 'kids' ? 'on' : ''}">👧 Дети</button><button data-view="rank" class="${state.view === 'rank' ? 'on' : ''}">🏆 Рейтинг месяца</button>`;
+  $('#seg').innerHTML = `<button data-view="kids" class="${state.view === 'kids' ? 'on' : ''}">${T('👧 Дети')}</button><button data-view="rank" class="${state.view === 'rank' ? 'on' : ''}">${T('🏆 Рейтинг месяца')}</button>`;
   if (!isP && state.view === 'rank') { $('#tabs').innerHTML = ''; renderRank(vis); return; }
-  $('#tabs').innerHTML = isP ? '' : vis.map((i) => `<button class="tab ${i === state.active ? 'on' : ''}" data-i="${i}">${esc(k[i].name)}</button>`).join('') + '<button class="tab add" id="addBtn">+ Добавить</button>';
+  $('#tabs').innerHTML = isP ? '' : vis.map((i) => `<button class="tab ${i === state.active ? 'on' : ''}" data-i="${i}">${esc(k[i].name)}</button>`).join('') + `<button class="tab add" id="addBtn">${T('+ Добавить')}</button>`;
   const v = $('#view');
-  if (!k.length || !vis.length) { v.innerHTML = '<div class="card empty">В этой группе пока никого. Нажми «+ Добавить» 👆</div>'; return; }
+  if (!k.length || !vis.length) { v.innerHTML = `<div class="card empty">${T('В этой группе пока никого. Нажми «+ Добавить» 👆')}</div>`; return; }
   const c = k[state.active];
   const total = c.sessions.reduce((a, s) => a + sum(s), 0);
   const pres = c.sessions.filter((s) => s.present !== false);
@@ -176,82 +187,82 @@ function render() {
   let lvl = LEVELS[0], next = null;
   LEVELS.forEach((l, i) => { if (total >= l[0]) { lvl = l; next = LEVELS[i + 1] || null; } });
   const prog = next ? Math.round((total - lvl[0]) / (next[0] - lvl[0]) * 100) : 100;
-  const gname = (state.groups.find((g) => g.id === c.gid) || { name: 'Без группы' }).name;
+  const gname = (state.groups.find((g) => g.id === c.gid) || { name: T('Без группы') }).name;
   v.innerHTML = `
   <div class="card">
     <div class="top">
       ${avatarHtml(c, isP)}
-      <div style="flex:1"><h2>${esc(c.name)}</h2><div class="lvl">${lvl[1]}</div>
-        ${isP ? `<div class="lvl">${esc(gname)}</div>` : `<select class="sel" id="kg"><option value="">Без группы</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
-      ${isP ? '' : '<button class="btn ghost" id="del">удалить</button>'}
+      <div style="flex:1"><h2>${esc(c.name)}</h2><div class="lvl">${T(lvl[1])}</div>
+        ${isP ? `<div class="lvl">${esc(gname)}</div>` : `<select class="sel" id="kg"><option value="">${T('Без группы')}</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
+      ${isP ? '' : `<button class="btn ghost" id="del">${T('удалить')}</button>`}
     </div>
     <div class="stats">
-      <div class="stat"><b>${total}</b><span>всего ⭐</span></div>
-      <div class="stat"><b>${pres.length}</b><span>тренировок</span></div>
-      <div class="stat"><b>${avg ? avg.toFixed(1) : '–'}</b><span>средняя</span></div>
+      <div class="stat"><b>${total}</b><span>${T('всего ⭐')}</span></div>
+      <div class="stat"><b>${pres.length}</b><span>${T('тренировок')}</span></div>
+      <div class="stat"><b>${avg ? avg.toFixed(1) : '–'}</b><span>${T('средняя')}</span></div>
     </div>
-    ${next ? `<div style="margin-top:12px;font-size:12px;color:var(--mut)">До «${next[1]}» ещё ${next[0] - total} ⭐</div>
-    <div style="height:8px;background:#f6e3ee;border-radius:9px;margin-top:4px"><div style="height:100%;width:${prog}%;background:linear-gradient(90deg,var(--pink2),var(--pink));border-radius:9px"></div></div>` : '<div style="margin-top:12px;color:var(--pink);font-weight:600">Максимальный уровень! 👑</div>'}
+    ${next ? `<div style="margin-top:12px;font-size:12px;color:var(--mut)">${T('До «{l}» ещё {n} ⭐', { l: T(next[1]), n: next[0] - total })}</div>
+    <div style="height:8px;background:#f6e3ee;border-radius:9px;margin-top:4px"><div style="height:100%;width:${prog}%;background:linear-gradient(90deg,var(--pink2),var(--pink));border-radius:9px"></div></div>` : `<div style="margin-top:12px;color:var(--pink);font-weight:600">${T('Максимальный уровень! 👑')}</div>`}
   </div>
   ${infoCard(c, isP)}
   ${isP ? '' : `<div class="card">
-    <h3>Оценить тренировку</h3>
+    <h3>${T('Оценить тренировку')}</h3>
     <input type="date" id="date" value="${todayStr()}">
-    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>✅ Был(а) на тренировке</span><input type="checkbox" id="here" checked style="width:26px;height:26px;accent-color:#e83e8c"></label>
-    <div id="crits">${CRITERIA.map((cr) => `<div class="row"><span>${cr.name}</span>
+    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>${T('✅ Был(а) на тренировке')}</span><input type="checkbox" id="here" checked style="width:26px;height:26px;accent-color:#e83e8c"></label>
+    <div id="crits">${CRITERIA.map((cr) => `<div class="row"><span>${T(cr.name)}</span>
       <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">★</button>`).join('')}</div></div>`).join('')}</div>
-    <div class="row" style="border:0;padding-bottom:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto">📷 Добавить фото</button><span class="up" id="upl"></span></div>
+    <div class="row" style="border:0;padding-bottom:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto">${T('📷 Добавить фото')}</button><span class="up" id="upl"></span></div>
     <div class="thumbs" id="dph">${draftThumbs()}</div>
-    <input type="text" id="note" placeholder="Комментарий (необязательно)" maxlength="120">
-    <button class="btn" id="saveS">Сохранить оценки</button>
+    <input type="text" id="note" placeholder="${T('Комментарий (необязательно)')}" maxlength="120">
+    <button class="btn" id="saveS">${T('Сохранить оценки')}</button>
   </div>
   ${accessCard(c)}`}
   <div class="card">
-    <h3>История</h3>
+    <h3>${T('История')}</h3>
     ${c.sessions.length ? [...c.sessions].reverse().map((s, ri) => {
       const i = c.sessions.length - 1 - ri;
-      return `<div class="hist"><div class="hh"><b>${fmt(s.date)}</b>${s.present === false ? '<span class="badge end">не был(а)</span>' : starsRO(sum(s) / CRITERIA.length)}</div>
-      <div class="crit">${s.present === false ? '' : CRITERIA.map((cr) => cr.name.split(' ')[0] + ' ' + s.r[cr.id] + '★').join(' · ')}</div>
+      return `<div class="hist"><div class="hh"><b>${fmt(s.date)}</b>${s.present === false ? `<span class="badge end">${T('не был(а)')}</span>` : starsRO(sum(s) / CRITERIA.length)}</div>
+      <div class="crit">${s.present === false ? '' : CRITERIA.map((cr) => T(cr.name).split(' ')[0] + ' ' + s.r[cr.id] + '★').join(' · ')}</div>
       ${s.note ? `<div class="note">💬 ${esc(s.note)}</div>` : ''}
-      ${(s.photos || []).length ? `<div class="thumbs">${s.photos.map((id) => `<img class="thumb" loading="lazy" data-full="${id}" src="${photoUrl(id)}" alt="Фото тренировки">`).join('')}</div>` : ''}
-      ${isP ? '' : `<button class="btn ghost" data-rm="${i}">убрать</button>`}</div>`;
-    }).join('') : '<div class="empty">Пока нет оценок</div>'}
+      ${(s.photos || []).length ? `<div class="thumbs">${s.photos.map((id) => `<img class="thumb" loading="lazy" data-full="${id}" src="${photoUrl(id)}" alt="${T('Фото тренировки')}">`).join('')}</div>` : ''}
+      ${isP ? '' : `<button class="btn ghost" data-rm="${i}">${T('убрать')}</button>`}</div>`;
+    }).join('') : `<div class="empty">${T('Пока нет оценок')}</div>`}
   </div>`;
 }
 
 function avatarHtml(c, isP) {
   const inner = c.avatar ? `<img src="${photoUrl(c.avatar)}" alt="">` : esc(c.name[0].toUpperCase());
   return isP ? `<div class="ava">${inner}</div>`
-    : `<button class="ava avab" id="avBtn" aria-label="Сменить фото ребёнка">${inner}<span class="cam">📷</span></button>`;
+    : `<button class="ava avab" id="avBtn" aria-label="${T('Сменить фото ребёнка')}">${inner}<span class="cam">📷</span></button>`;
 }
 function infoCard(c, isP) {
   const phone = (c.phone || '').trim();
   if (isP) {
     const rows = [];
-    if (c.birth) rows.push(['Дата рождения', fmt(c.birth) + ' ' + new Date(c.birth + 'T00:00').getFullYear() + (ageText(c.birth) ? ' · ' + ageText(c.birth) : '')]);
-    if (c.parent) rows.push(['Родитель', esc(c.parent)]);
-    if (phone) rows.push(['Телефон', esc(phone)]);
-    return rows.length ? '<div class="card"><h3>О ребёнке</h3>' + rows.map((r) => `<div class="irow"><span>${r[0]}</span><span>${r[1]}</span></div>`).join('') + '</div>' : '';
+    if (c.birth) rows.push([T('Дата рождения'), fmt(c.birth) + ' ' + new Date(c.birth + 'T00:00').getFullYear() + (ageText(c.birth) ? ' · ' + ageText(c.birth) : '')]);
+    if (c.parent) rows.push([T('Родитель'), esc(c.parent)]);
+    if (phone) rows.push([T('Телефон'), esc(phone)]);
+    return rows.length ? `<div class="card"><h3>${T('О ребёнке')}</h3>` + rows.map((r) => `<div class="irow"><span>${r[0]}</span><span>${r[1]}</span></div>`).join('') + '</div>' : '';
   }
-  return `<div class="card"><h3>ℹ️ О ребёнке</h3>
-    <div class="note">Имя</div><input type="text" id="iName" value="${esc(c.name)}" maxlength="40" style="margin-top:4px">
-    <div class="note" style="margin-top:10px">Дата рождения${c.birth && ageText(c.birth) ? ' · ' + ageText(c.birth) : ''}</div><input type="date" id="iBirth" value="${esc(c.birth || '')}" style="margin-top:4px">
-    <div class="note" style="margin-top:10px">Имя родителя</div><input type="text" id="iParent" value="${esc(c.parent || '')}" maxlength="60" style="margin-top:4px">
-    <div class="note" style="margin-top:10px">Телефон родителя${phone ? ` · <a href="tel:${esc(phone.replace(/[^0-9+]/g, ''))}" style="color:var(--pink)">позвонить</a>` : ''}</div><input type="tel" id="iPhone" value="${esc(phone)}" maxlength="30" style="margin-top:4px">
-    ${c.avatar ? '<button class="btn ghost" id="avRm" style="margin-top:10px">убрать фото профиля</button>' : ''}
+  return `<div class="card"><h3>${T('ℹ️ О ребёнке')}</h3>
+    <div class="note">${T('Имя')}</div><input type="text" id="iName" value="${esc(c.name)}" maxlength="40" style="margin-top:4px">
+    <div class="note" style="margin-top:10px">${T('Дата рождения')}${c.birth && ageText(c.birth) ? ' · ' + ageText(c.birth) : ''}</div><input type="date" id="iBirth" value="${esc(c.birth || '')}" style="margin-top:4px">
+    <div class="note" style="margin-top:10px">${T('Имя родителя')}</div><input type="text" id="iParent" value="${esc(c.parent || '')}" maxlength="60" style="margin-top:4px">
+    <div class="note" style="margin-top:10px">${T('Телефон родителя')}${phone ? ` · <a href="tel:${esc(phone.replace(/[^0-9+]/g, ''))}" style="color:var(--pink)">${T('позвонить')}</a>` : ''}</div><input type="tel" id="iPhone" value="${esc(phone)}" maxlength="30" style="margin-top:4px">
+    ${c.avatar ? `<button class="btn ghost" id="avRm" style="margin-top:10px">${T('убрать фото профиля')}</button>` : ''}
   </div>`;
 }
 function draftThumbs() {
-  return draftPhotos.map((id, i) => `<div class="tb"><img class="thumb" data-full="${id}" src="${photoUrl(id)}" alt=""><button class="x" data-dx="${i}" aria-label="Убрать фото">✕</button></div>`).join('');
+  return draftPhotos.map((id, i) => `<div class="tb"><img class="thumb" data-full="${id}" src="${photoUrl(id)}" alt=""><button class="x" data-dx="${i}" aria-label="${T('Убрать фото')}">✕</button></div>`).join('');
 }
 function refreshDraft() {
   const d = $('#dph'); if (d) d.innerHTML = draftThumbs();
-  const u = $('#upl'); if (u) u.textContent = uploading ? '⏳ загружаю…' : '';
+  const u = $('#upl'); if (u) u.textContent = uploading ? T('⏳ загружаю…') : '';
 }
 
 function gnTitle(cap) {
-  if (state.group === 'all') return cap ? 'Все дети' : 'все дети';
-  if (state.group === 'none') return cap ? 'Без группы' : 'без группы';
+  if (state.group === 'all') return T(cap ? 'Все дети' : 'все дети');
+  if (state.group === 'none') return T(cap ? 'Без группы' : 'без группы');
   return (state.groups.find((g) => g.id === state.group) || { name: '' }).name;
 }
 
@@ -259,51 +270,51 @@ function gnTitle(cap) {
 function accessCard(c) {
   const p = state.parents.find((x) => x.kidId === c.id);
   const attrs = 'maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
-  return '<div class="card"><h3>🔑 Доступ родителя</h3>' + (p
-    ? `<div style="font-size:15px">Логин: <b>${esc(p.login)}</b></div>
-       ${fresh[c.id] ? `<div class="cred" style="margin-top:6px">Новый пароль: <b>${esc(fresh[c.id])}</b></div>` : ''}
-       <input type="text" id="pNew" placeholder="Новый пароль (от ${MIN_PW} символов)" ${attrs}>
-       <button class="btn ghost" id="pGenNew" style="margin-top:6px">🎲 придумать пароль</button>
-       <button class="btn sec" id="pPw">Сменить пароль</button><button class="btn red" id="pDel">Удалить доступ</button>`
-    : `<div class="note">Родитель увидит только оценки своего ребёнка. Передай ему логин и пароль сам.</div>
-       <input type="text" id="pLogin" placeholder="Логин" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-       <input type="text" id="pPass" placeholder="Пароль (от ${MIN_PW} символов)" ${attrs}>
-       <button class="btn ghost" id="pGen" style="margin-top:6px">🎲 придумать пароль</button>
-       <button class="btn" id="pAdd">Создать доступ</button>`) + '</div>';
+  return `<div class="card"><h3>${T('🔑 Доступ родителя')}</h3>` + (p
+    ? `<div style="font-size:15px">${T('Логин: ')}<b>${esc(p.login)}</b></div>
+       ${fresh[c.id] ? `<div class="cred" style="margin-top:6px">${T('Новый пароль: ')}<b>${esc(fresh[c.id])}</b></div>` : ''}
+       <input type="text" id="pNew" placeholder="${T('Новый пароль (от {n} символов)', { n: MIN_PW })}" ${attrs}>
+       <button class="btn ghost" id="pGenNew" style="margin-top:6px">${T('🎲 придумать пароль')}</button>
+       <button class="btn sec" id="pPw">${T('Сменить пароль')}</button><button class="btn red" id="pDel">${T('Удалить доступ')}</button>`
+    : `<div class="note">${T('Родитель увидит только оценки своего ребёнка. Передай ему логин и пароль сам.')}</div>
+       <input type="text" id="pLogin" placeholder="${T('Логин')}" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+       <input type="text" id="pPass" placeholder="${T('Пароль (от {n} символов)', { n: MIN_PW })}" ${attrs}>
+       <button class="btn ghost" id="pGen" style="margin-top:6px">${T('🎲 придумать пароль')}</button>
+       <button class="btn" id="pAdd">${T('Создать доступ')}</button>`) + '</div>';
 }
 async function mkParent(c, l, p) {
-  if (!l || p.length < MIN_PW) { toast(`Нужны логин и пароль (от ${MIN_PW} символов)`); return false; }
-  if (!(await flush())) { toast('Данные ещё не сохранены, попробуй позже'); return false; }
+  if (!l || p.length < MIN_PW) { toast(T('Нужны логин и пароль (от {n} символов)', { n: MIN_PW })); return false; }
+  if (!(await flush())) { toast(T('Данные ещё не сохранены, попробуй позже')); return false; }
   try {
     await api('POST', '/api/parents', { kidId: c.id, login: l, password: p });
     state.parents.push({ kidId: c.id, login: l }); fresh[c.id] = p;
-    render(); toast('Доступ создан. Логин: ' + l + ' · пароль: ' + p, 8000); return true;
+    render(); toast(T('Доступ создан. Логин: {l} · пароль: {p}', { l, p }), 8000); return true;
   } catch (e) { toast(e.message, 3500); return false; }
 }
 
 /* ---------- вход ---------- */
 function renderAuth() {
-  if (!ready) { $('#auth').innerHTML = '<div class="card authc" style="text-align:center"><div style="font-size:40px">🎀</div>Загрузка…</div>'; return; }
+  if (!ready) { $('#auth').innerHTML = `<div class="card authc" style="text-align:center"><div style="font-size:40px">🎀</div>${T('Загрузка…')}</div>`; return; }
   const first = status.setup;
   const at = 'autocapitalize="none" autocorrect="off" spellcheck="false"';
   $('#auth').innerHTML = `<form class="card authc" id="authForm"><div style="text-align:center;font-size:40px">🎀</div>
-   <h3 style="text-align:center">${first ? 'Создайте аккаунт тренера' : 'Вход'}</h3>
-   <input type="text" id="aLogin" placeholder="Логин" autocomplete="username" ${at}>
-   <input type="password" id="aPass" placeholder="Пароль" ${at} autocomplete="${first ? 'new-password' : 'current-password'}">
-   ${first ? `<input type="password" id="aPass2" placeholder="Повторите пароль" ${at} autocomplete="new-password">` : ''}
-   ${first && status.needCode ? `<input type="password" id="aCode" placeholder="Код установки (из настроек сервера)" ${at} autocomplete="off">` : ''}
+   <h3 style="text-align:center">${T(first ? 'Создайте аккаунт тренера' : 'Вход')}</h3>
+   <input type="text" id="aLogin" placeholder="${T('Логин')}" autocomplete="username" ${at}>
+   <input type="password" id="aPass" placeholder="${T('Пароль')}" ${at} autocomplete="${first ? 'new-password' : 'current-password'}">
+   ${first ? `<input type="password" id="aPass2" placeholder="${T('Повторите пароль')}" ${at} autocomplete="new-password">` : ''}
+   ${first && status.needCode ? `<input type="password" id="aCode" placeholder="${T('Код установки (из настроек сервера)')}" ${at} autocomplete="off">` : ''}
    <div class="err" id="aErr"></div>
-   <button class="btn" type="submit" style="margin-top:4px">${first ? 'Создать и войти' : 'Войти'}</button>
-   <div class="note" style="margin-top:12px;text-align:center">${first ? 'Тренер создаёт доступ родителям в карточке ребёнка.' : 'Тренер и родители входят здесь по своему логину и паролю.'}</div></form>`;
+   <button class="btn" type="submit" style="margin-top:4px">${T(first ? 'Создать и войти' : 'Войти')}</button>
+   <div class="note" style="margin-top:12px;text-align:center">${T(first ? 'Тренер создаёт доступ родителям в карточке ребёнка.' : 'Тренер и родители входят здесь по своему логину и паролю.')}</div>${langBar()}</form>`;
 }
 const aErr = (t) => { const e = $('#aErr'); if (e) e.textContent = t; };
 $('#auth').addEventListener('submit', async (e) => {
   e.preventDefault();
   const l = $('#aLogin').value.trim(), p = $('#aPass').value;
-  if (!l || !p) { aErr('Введите логин и пароль'); return; }
+  if (!l || !p) { aErr(T('Введите логин и пароль')); return; }
   try {
     if (status.setup) {
-      if (p !== $('#aPass2').value) { aErr('Пароли не совпадают'); return; }
+      if (p !== $('#aPass2').value) { aErr(T('Пароли не совпадают')); return; }
       await api('POST', '/api/setup', { login: l, password: p, code: $('#aCode') ? $('#aCode').value : '' });
       status.setup = false;
     } else {
@@ -318,7 +329,7 @@ function shiftMonth(m, n) { const [y, mo] = m.split('-').map(Number); const d = 
 function renderRank(vis) {
   const kids = vis.map((i) => state.kids[i]), m = state.month, pm = shiftMonth(m, -1);
   const nowM = todayStr().slice(0, 7);
-  const label = new Date(m + '-01T00:00').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
+  const label = new Date(m + '-01T00:00').toLocaleDateString(LOC(), { month: 'long', year: 'numeric' });
   const ses = (c, mm) => { const o = {}; c.sessions.filter((s) => s.date.slice(0, 7) === mm).forEach((s) => { o[s.date] = s; }); return Object.values(o); };
   const sesP = (c, mm) => ses(c, mm).filter((s) => s.present !== false);
   const dates = new Set(); kids.forEach((c) => ses(c, m).forEach((s) => dates.add(s.date)));
@@ -333,22 +344,22 @@ function renderRank(vis) {
   const card = (t, r, sub) => `<div class="mc"><small>${t}</small><b>${r ? esc(r.c.name) : '–'}</b><i>${r ? sub(r) : '&nbsp;'}</i></div>`;
   $('#view').innerHTML = `
   <div class="card"><div class="mo">
-    <button class="mb" data-mo="-1" aria-label="Назад">‹</button>
+    <button class="mb" data-mo="-1" aria-label="${T('Назад')}">‹</button>
     <h2>${label}</h2>
-    <span class="badge ${m < nowM ? 'end' : ''}">${m === nowM ? 'идёт' : m < nowM ? 'завершён' : 'скоро'}</span>
-    <button class="mb" data-mo="1" aria-label="Вперёд">›</button></div>
+    <span class="badge ${m < nowM ? 'end' : ''}">${T(m === nowM ? 'идёт' : m < nowM ? 'завершён' : 'скоро')}</span>
+    <button class="mb" data-mo="1" aria-label="${T('Вперёд')}">›</button></div>
    ${rows.length ? `<div class="cards">
-    ${card('⭐ Больше всех звёзд', top, (r) => r.stars + ' ⭐')}
-    ${card('📅 Чаще всех ходит', reg, (r) => r.n + ' из ' + total + ' трен.')}
-    ${card('📈 Самый большой прогресс', imp, (r) => '+' + r.delta.toFixed(1) + ' за трен.')}
-    ${card('🥇 Больше всех наград', awd, (r) => r.aw + ' × 👑')}
-    <div class="mc wide"><small>👑 Ребёнок месяца · ${esc(gnTitle(false))}</small>
-     <b>${king ? esc(king.name) : 'пока не выбран'}</b>
-     <i>${king ? 'Поздравляем! 🎉' : top ? 'По звёздам подходит: ' + esc(top.c.name) : 'Нет оценок за этот месяц'}</i></div></div>` : ''}
+    ${card(T('⭐ Больше всех звёзд'), top, (r) => r.stars + ' ⭐')}
+    ${card(T('📅 Чаще всех ходит'), reg, (r) => T('{n} из {t} трен.', { n: r.n, t: total }))}
+    ${card(T('📈 Самый большой прогресс'), imp, (r) => T('+{n} за трен.', { n: r.delta.toFixed(1) }))}
+    ${card(T('🥇 Больше всех наград'), awd, (r) => r.aw + ' × 👑')}
+    <div class="mc wide"><small>${esc(T('👑 Ребёнок месяца · {g}', { g: gnTitle(false) }))}</small>
+     <b>${king ? esc(king.name) : T('пока не выбран')}</b>
+     <i>${king ? T('Поздравляем! 🎉') : top ? esc(T('По звёздам подходит: {n}', { n: top.c.name })) : T('Нет оценок за этот месяц')}</i></div></div>` : ''}
   </div>
-  <div class="card">${rows.length ? `<table class="rk"><tr><th>#</th><th>Имя</th><th>⭐</th><th>Трен.</th><th>🥇</th><th></th></tr>
+  <div class="card">${rows.length ? `<table class="rk"><tr><th>#</th><th>${T('Имя')}</th><th>⭐</th><th>${T('Трен.')}</th><th>🥇</th><th></th></tr>
    ${rows.map((r, i) => `<tr><td>${i + 1}</td><td><b>${esc(r.c.name)}</b></td><td>${r.stars}</td><td>${r.n}/${total}</td><td>${r.aw}</td>
-    <td><button class="cr ${king && king.id === r.c.id ? 'on' : ''}" data-crown="${esc(r.c.id)}" aria-label="Ребёнок месяца">👑</button></td></tr>`).join('')}</table>` : '<div class="empty">В этой группе пока нет детей</div>'}</div>`;
+    <td><button class="cr ${king && king.id === r.c.id ? 'on' : ''}" data-crown="${esc(r.c.id)}" aria-label="${T('Ребёнок месяца')}">👑</button></td></tr>`).join('')}</table>` : `<div class="empty">${T('В этой группе пока нет детей')}</div>`}</div>`;
 }
 
 /* ---------- меню групп ---------- */
@@ -357,34 +368,34 @@ function ovSync() { $('#ov').hidden = $('#menu').hidden && $('#kmenu').hidden &&
 function menuOpen(o) { $('#menu').hidden = !o; ovSync(); if (o) renderMenu(); }
 function renderMenu() {
   const k = state.kids, cnt = (id) => k.filter((c) => c.gid === id).length, none = k.filter((c) => !c.gid).length;
-  $('#menu').innerHTML = `<h4>👭 Группы</h4>
-   <div class="gi"><button class="gb ${state.group === 'all' ? 'on' : ''}" data-g="all">Все дети <span>${k.length}</span></button></div>
-   ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}">${esc(g.name)} <span>${cnt(g.id)}</span></button><button class="ge" data-ge="${esc(g.id)}" aria-label="Изменить">✏️</button></div>`).join('')}
-   ${none ? `<div class="gi"><button class="gb ${state.group === 'none' ? 'on' : ''}" data-g="none">Без группы <span>${none}</span></button></div>` : ''}
-   <button class="gnew" id="gNew">+ Новая группа</button>`;
+  $('#menu').innerHTML = `<h4>${T('👭 Группы')}</h4>
+   <div class="gi"><button class="gb ${state.group === 'all' ? 'on' : ''}" data-g="all">${T('Все дети')} <span>${k.length}</span></button></div>
+   ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}">${esc(g.name)} <span>${cnt(g.id)}</span></button><button class="ge" data-ge="${esc(g.id)}" aria-label="${T('Изменить')}">✏️</button></div>`).join('')}
+   ${none ? `<div class="gi"><button class="gb ${state.group === 'none' ? 'on' : ''}" data-g="none">${T('Без группы')} <span>${none}</span></button></div>` : ''}
+   <button class="gnew" id="gNew">${T('+ Новая группа')}</button>`;
 }
 function openG(id) {
   editG = id; const g = state.groups.find((x) => x.id === id);
-  $('#gTitle').textContent = g ? 'Изменить группу' : 'Новая группа';
+  $('#gTitle').textContent = T(g ? 'Изменить группу' : 'Новая группа');
   $('#gInput').value = g ? g.name : ''; $('#gDel').hidden = !g;
   menuOpen(false); $('#gdlg').showModal();
 }
 /* ---------- облачко доступов ---------- */
 function kOpen(o) { $('#kmenu').hidden = !o; ovSync(); if (o) renderKeys(); }
 function renderKeys() {
-  const kids = [...state.kids].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
-  $('#kmenu').innerHTML = `<h4>🔑 Доступы</h4>
-   <div class="kr"><div class="kn"><b>Тренер</b><div class="cred">${esc(state.session.login)}</div></div></div>`
+  const kids = [...state.kids].sort((a, b) => byName(a.name, b.name));
+  $('#kmenu').innerHTML = `<h4>${T('🔑 Доступы')}</h4>
+   <div class="kr"><div class="kn"><b>${T('Тренер')}</b><div class="cred">${esc(state.session.login)}</div></div></div>`
   + (kids.length ? kids.map((c) => {
     const p = state.parents.find((x) => x.kidId === c.id);
     return `<div class="kr"><div class="kn"><b data-open="${esc(c.id)}">${esc(c.name)}</b>
-      ${!p ? '<div class="cred mut">нет доступа</div>' : `<div class="cred">${esc(p.login)}${fresh[c.id] ? ' · ' + esc(fresh[c.id]) : ''}</div>`}</div>
+      ${!p ? `<div class="cred mut">${T('нет доступа')}</div>` : `<div class="cred">${esc(p.login)}${fresh[c.id] ? ' · ' + esc(fresh[c.id]) : ''}</div>`}</div>
       ${p ? (fresh[c.id]
-        ? `<button class="ge" data-copy="${esc(c.id)}" aria-label="Копировать">📋</button>`
-        : `<button class="ge" data-gen="${esc(c.id)}" aria-label="Новый пароль" title="Новый пароль">🎲</button>`) : ''}</div>`;
-  }).join('') : '<div class="cred mut" style="margin-top:8px">Детей пока нет</div>')
-  + '<div class="note" style="margin-top:8px">🎲 создаёт новый пароль и показывает его один раз — старый перестаёт работать.</div>'
-  + '<button class="gnew" id="myPw">Сменить мой пароль</button>';
+        ? `<button class="ge" data-copy="${esc(c.id)}" aria-label="${T('Копировать')}">📋</button>`
+        : `<button class="ge" data-gen="${esc(c.id)}" aria-label="${T('Новый пароль')}" title="${T('Новый пароль')}">🎲</button>`) : ''}</div>`;
+  }).join('') : `<div class="cred mut" style="margin-top:8px">${T('Детей пока нет')}</div>`)
+  + `<div class="note" style="margin-top:8px">${T('🎲 создаёт новый пароль и показывает его один раз — старый перестаёт работать.')}</div>`
+  + `<button class="gnew" id="myPw">${T('Сменить мой пароль')}</button>`;
 }
 
 /* ---------- события ---------- */
@@ -400,15 +411,15 @@ document.addEventListener('click', async (e) => {
   }
   if (id === 'saveS') {
     const here = $('#here').checked;
-    if (here && CRITERIA.some((x) => !draft[x.id])) { toast('Поставь звёзды за все пункты'); return; }
-    if (uploading) { toast('Фото ещё загружается…'); return; }
+    if (here && CRITERIA.some((x) => !draft[x.id])) { toast(T('Поставь звёзды за все пункты')); return; }
+    if (uploading) { toast(T('Фото ещё загружается…')); return; }
     const date = $('#date').value;
-    if (!date) { toast('Выбери дату'); return; }
+    if (!date) { toast(T('Выбери дату')); return; }
     c.sessions = c.sessions.filter((s) => s.date !== date);
     c.sessions.push({ date, present: here, r: here ? { ...draft } : {}, note: $('#note').value.trim(), photos: draftPhotos.slice() });
     c.sessions.sort((a, z) => a.date.localeCompare(z.date));
     const n = here ? sum({ r: draft }) : 0; draft = {}; draftPhotos = []; save(); render();
-    toast(here ? 'Сохранено! +' + n + ' ⭐' : 'Отмечено: не был(а)'); return;
+    toast(here ? T('Сохранено! +{n} ⭐', { n }) : T('Отмечено: не был(а)')); return;
   }
   if (t.dataset.rm !== undefined) { c.sessions.splice(+t.dataset.rm, 1); save(); render(); return; }
   if (id === 'del') {
@@ -416,11 +427,11 @@ document.addEventListener('click', async (e) => {
       state.kids.splice(state.active, 1);
       state.parents = state.parents.filter((p) => state.kids.some((k) => k.id === p.kidId));
       state.active = 0; save(); render();
-    } else { t.dataset.sure = 1; t.textContent = 'точно удалить?'; }
+    } else { t.dataset.sure = 1; t.textContent = T('точно удалить?'); }
     return;
   }
   if (id === 'avBtn') { $('#fAvatar').click(); return; }
-  if (id === 'avRm') { c.avatar = null; save(); render(); toast('Фото профиля убрано'); return; }
+  if (id === 'avRm') { c.avatar = null; save(); render(); toast(T('Фото профиля убрано')); return; }
   if (id === 'phBtn') { $('#fPhotos').click(); return; }
   if (t.dataset.dx !== undefined) { draftPhotos.splice(+t.dataset.dx, 1); refreshDraft(); return; }
   if (t.classList.contains('thumb') && t.dataset.full) { $('#imgBig').src = photoUrl(t.dataset.full); $('#imgDlg').showModal(); return; }
@@ -428,14 +439,14 @@ document.addEventListener('click', async (e) => {
   if (id === 'pGenNew') { $('#pNew').value = genPw(); return; }
   if (id === 'pAdd') { await mkParent(c, $('#pLogin').value.trim(), $('#pPass').value.trim()); return; }
   if (id === 'pDel') {
-    try { await api('DELETE', '/api/parents/' + c.id); state.parents = state.parents.filter((x) => x.kidId !== c.id); delete fresh[c.id]; render(); toast('Доступ удалён'); }
+    try { await api('DELETE', '/api/parents/' + c.id); state.parents = state.parents.filter((x) => x.kidId !== c.id); delete fresh[c.id]; render(); toast(T('Доступ удалён')); }
     catch (err) { toast(err.message); }
     return;
   }
   if (id === 'pPw') {
     const p = $('#pNew').value.trim();
-    if (p.length < MIN_PW) { toast(`Пароль — минимум ${MIN_PW} символов`); return; }
-    try { await api('PUT', '/api/parents/' + c.id + '/password', { password: p }); fresh[c.id] = p; render(); toast('Пароль изменён: ' + p, 6000); }
+    if (p.length < MIN_PW) { toast(T('Пароль — минимум {n} символов', { n: MIN_PW })); return; }
+    try { await api('PUT', '/api/parents/' + c.id + '/password', { password: p }); fresh[c.id] = p; render(); toast(T('Пароль изменён: {p}', { p }), 6000); }
     catch (err) { toast(err.message); }
     return;
   }
@@ -444,7 +455,7 @@ document.addEventListener('click', async (e) => {
   else if (b.dataset.mo) { state.month = shiftMonth(state.month, +b.dataset.mo); render(); }
   else if (b.dataset.crown) {
     const k = state.group + '|' + state.month;
-    if (state.kom[k] === b.dataset.crown) delete state.kom[k]; else { state.kom[k] = b.dataset.crown; toast('👑 Ребёнок месяца выбран!'); }
+    if (state.kom[k] === b.dataset.crown) delete state.kom[k]; else { state.kom[k] = b.dataset.crown; toast(T('👑 Ребёнок месяца выбран!')); }
     save(); render();
   }
 });
@@ -458,13 +469,13 @@ document.addEventListener('change', async (e) => {
   if (tid === 'iParent') { kc.parent = e.target.value.trim(); save(); return; }
   if (tid === 'iPhone') {
     const v = e.target.value.trim();
-    if (!PHONE_RE.test(v)) { toast('Телефон: только цифры, +, пробелы, скобки и дефис', 3000); e.target.value = kc.phone || ''; return; }
+    if (!PHONE_RE.test(v)) { toast(T('Телефон: только цифры, +, пробелы, скобки и дефис'), 3000); e.target.value = kc.phone || ''; return; }
     kc.phone = v; save(); render(); return;
   }
   if (tid === 'fAvatar') {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-    toast('Загружаю фото…', 5000);
-    try { kc.avatar = await uploadPhoto(kc.id, f, 320, true); save(); render(); toast('Фото профиля обновлено'); }
+    toast(T('Загружаю фото…'), 5000);
+    try { kc.avatar = await uploadPhoto(kc.id, f, 320, true); save(); render(); toast(T('Фото профиля обновлено')); }
     catch (err) { toast(err.message, 3500); }
     return;
   }
@@ -472,7 +483,7 @@ document.addEventListener('change', async (e) => {
     const files = [...e.target.files]; e.target.value = ''; if (!files.length) return;
     const kid = kc.id;
     for (const f of files) {
-      if (draftPhotos.length + uploading >= 6) { toast('Не больше 6 фото за тренировку'); break; }
+      if (draftPhotos.length + uploading >= 6) { toast(T('Не больше 6 фото за тренировку')); break; }
       uploading++; refreshDraft();
       try { const pid = await uploadPhoto(kid, f, 1280, false); if (state.kids[state.active] && state.kids[state.active].id === kid) draftPhotos.push(pid); }
       catch (err) { toast(err.message, 3500); }
@@ -481,14 +492,14 @@ document.addEventListener('change', async (e) => {
     return;
   }
   if (e.target.id === 'here') $('#crits').hidden = !e.target.checked;
-  if (e.target.id === 'kg') { state.kids[state.active].gid = e.target.value || null; save(); render(); toast('Группа изменена'); }
+  if (e.target.id === 'kg') { state.kids[state.active].gid = e.target.value || null; save(); render(); toast(T('Группа изменена')); }
 });
 
 $('#addForm').addEventListener('submit', async () => {
   const n = $('#newName').value.trim(), l = $('#nLogin').value.trim(), p = $('#nPass').value.trim();
   if (!n) return;
   const ph = $('#nPhone').value.trim();
-  if (!PHONE_RE.test(ph)) { toast('Телефон: только цифры, +, пробелы, скобки и дефис', 3000); return; }
+  if (!PHONE_RE.test(ph)) { toast(T('Телефон: только цифры, +, пробелы, скобки и дефис'), 3000); return; }
   const kid = {
     id: rid(), name: n, gid: (state.group !== 'all' && state.group !== 'none') ? state.group : null,
     birth: $('#nBirth').value || '', parent: $('#nParent').value.trim(), phone: ph, avatar: null, sessions: [],
@@ -522,8 +533,8 @@ $('#kmenu').addEventListener('click', async (e) => {
     catch (err) { toast(err.message); }
   } else if (b.dataset.copy) {
     const k = state.kids.find((c) => c.id === b.dataset.copy), pr = state.parents.find((x) => x.kidId === b.dataset.copy);
-    try { await navigator.clipboard.writeText(k.name + '\nЛогин: ' + pr.login + '\nПароль: ' + fresh[k.id]); toast('Скопировано'); }
-    catch { toast('Не удалось скопировать'); }
+    try { await navigator.clipboard.writeText(T('{k}\nЛогин: {l}\nПароль: {p}', { k: k.name, l: pr.login, p: fresh[k.id] })); toast(T('Скопировано')); }
+    catch { toast(T('Не удалось скопировать')); }
   } else if (b.id === 'myPw') { kOpen(false); $('#oldP').value = ''; $('#newP').value = ''; $('#pwErr').textContent = ''; $('#pwDlg').showModal(); }
 });
 
@@ -532,20 +543,20 @@ $('#gForm').addEventListener('submit', (e) => {
   e.preventDefault(); const n = $('#gInput').value.trim(); if (!n) return;
   if (editG) state.groups.find((x) => x.id === editG).name = n;
   else { const id = 'g' + rid().slice(1); state.groups.push({ id, name: n }); state.group = id; }
-  save(); $('#gdlg').close(); render(); toast('Группа сохранена');
+  save(); $('#gdlg').close(); render(); toast(T('Группа сохранена'));
 });
 $('#gDel').onclick = () => {
-  if (!$('#gDel').dataset.sure) { $('#gDel').dataset.sure = 1; $('#gDel').textContent = 'Точно удалить? Дети останутся без группы'; return; }
+  if (!$('#gDel').dataset.sure) { $('#gDel').dataset.sure = 1; $('#gDel').textContent = T('Точно удалить? Дети останутся без группы'); return; }
   state.groups = state.groups.filter((x) => x.id !== editG);
   state.kids.forEach((c) => { if (c.gid === editG) c.gid = null; });
-  state.group = 'all'; save(); $('#gdlg').close(); render(); toast('Группа удалена');
+  state.group = 'all'; save(); $('#gdlg').close(); render(); toast(T('Группа удалена'));
 };
-$('#gdlg').addEventListener('close', () => { const b = $('#gDel'); delete b.dataset.sure; b.textContent = 'Удалить группу'; });
+$('#gdlg').addEventListener('close', () => { const b = $('#gDel'); delete b.dataset.sure; b.textContent = T('Удалить группу'); });
 
 $('#pwCancel').onclick = () => $('#pwDlg').close();
 $('#pwForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  try { await api('PUT', '/api/me/password', { oldPassword: $('#oldP').value, password: $('#newP').value }); $('#pwDlg').close(); toast('Пароль изменён'); }
+  try { await api('PUT', '/api/me/password', { oldPassword: $('#oldP').value, password: $('#newP').value }); $('#pwDlg').close(); toast(T('Пароль изменён')); }
   catch (err) { $('#pwErr').textContent = err.message; }
 });
 
@@ -563,7 +574,6 @@ $('#outYes').onclick = async () => {
 
 /* ---------- напоминания о днях рождения ---------- */
 const SEEN_KEY = 'gym-seen';
-const yw = (n) => { const a = n % 10, b = n % 100; return n + ' ' + ((a === 1 && b !== 11) ? 'год' : (a >= 2 && a <= 4 && (b < 10 || b >= 20)) ? 'года' : 'лет'); };
 const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 function seenSet() { try { return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || '[]')); } catch { return new Set(); } }
 function markSeen(keys) {
@@ -579,7 +589,7 @@ function birthdays() {
     if (next < today) next = new Date(today.getFullYear() + 1, m - 1, d);
     out.push({ kid: k, date: next, days: Math.round((next - today) / 864e5), turns: next.getFullYear() - y });
   }
-  return out.sort((a, b) => a.days - b.days || a.kid.name.localeCompare(b.kid.name, 'ru'));
+  return out.sort((a, b) => a.days - b.days || byName(a.kid.name, b.kid.name));
 }
 const bKey = (r) => r.kid.id + '|' + ymd(r.date) + '|' + r.days;
 const activeRem = () => birthdays().filter((r) => r.days <= 1);
@@ -590,7 +600,7 @@ function updateBadges() {
   const coach = !!state.session && state.session.role === 'coach';
   const msgs = state.session ? (chat.sum.unread || 0) : 0, rem = coach ? activeUnseen().length : 0;
   setBadge($('#chatN'), msgs); setBadge($('#bellN'), rem);
-  document.title = (msgs + rem ? `(${msgs + rem}) ` : '') + 'Звёздочки — художественная гимнастика';
+  document.title = (msgs + rem ? `(${msgs + rem}) ` : '') + T('Звёздочки — художественная гимнастика');
 }
 function bOpen(o) {
   $('#bmenu').hidden = !o; ovSync();
@@ -601,15 +611,15 @@ function bOpen(o) {
 function renderBell() {
   const seen = seenSet(), rem = activeRem(), all = birthdays(), soon = all.filter((r) => r.days > 1 && r.days <= 30);
   const hasAcc = (id) => state.parents.some((p) => p.kidId === id);
-  $('#bmenu').innerHTML = '<h4>🔔 Напоминания</h4>'
+  $('#bmenu').innerHTML = `<h4>${T('🔔 Напоминания')}</h4>`
     + (rem.length ? rem.map((r) => {
       const ph = (r.kid.phone || '').replace(/[^0-9+]/g, '');
-      return `<div class="rm ${seen.has(bKey(r)) ? '' : 'new'}"><b>🎂 ${r.days === 0 ? 'Сегодня' : 'Завтра'} день рождения — ${esc(r.kid.name)}</b>
-        <div class="sub">Исполнится ${yw(r.turns)}${r.kid.parent ? ' · родитель: ' + esc(r.kid.parent) : ''}</div>
-        <div class="acts">${ph ? `<a href="tel:${esc(ph)}">📞 Позвонить</a>` : ''}${hasAcc(r.kid.id) ? `<button data-chat="${esc(r.kid.id)}">💬 Написать</button>` : ''}<button data-open="${esc(r.kid.id)}">Открыть</button></div></div>`;
-    }).join('') : '<div class="note" style="margin-bottom:6px">Сейчас напоминаний нет 🎈</div>')
-    + (soon.length ? '<h5>Ближайшие 30 дней</h5>' + soon.map((r) => `<div class="soon"><span>${esc(r.kid.name)}</span><span>${r.date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })} · ${r.days} дн.</span></div>`).join('') : '')
-    + (all.length ? '' : '<div class="note">Укажи дату рождения в карточке ребёнка, и я напомню за день.</div>');
+      return `<div class="rm ${seen.has(bKey(r)) ? '' : 'new'}"><b>${esc(T('🎂 {w} день рождения — {n}', { w: T(r.days === 0 ? 'Сегодня' : 'Завтра'), n: r.kid.name }))}</b>
+        <div class="sub">${T('Исполнится {y}', { y: yearsText(r.turns) })}${r.kid.parent ? esc(T(' · родитель: {p}', { p: r.kid.parent })) : ''}</div>
+        <div class="acts">${ph ? `<a href="tel:${esc(ph)}">${T('📞 Позвонить')}</a>` : ''}${hasAcc(r.kid.id) ? `<button data-chat="${esc(r.kid.id)}">${T('💬 Написать')}</button>` : ''}<button data-open="${esc(r.kid.id)}">${T('Открыть')}</button></div></div>`;
+    }).join('') : `<div class="note" style="margin-bottom:6px">${T('Сейчас напоминаний нет 🎈')}</div>`)
+    + (soon.length ? `<h5>${T('Ближайшие 30 дней')}</h5>` + soon.map((r) => `<div class="soon"><span>${esc(r.kid.name)}</span><span>${r.date.toLocaleDateString(LOC(), { day: 'numeric', month: 'long' })} · ${T('{n} дн.', { n: r.days })}</span></div>`).join('') : '')
+    + (all.length ? '' : `<div class="note">${T('Укажи дату рождения в карточке ребёнка, и я напомню за день.')}</div>`);
 }
 $('#bmenu').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
@@ -624,12 +634,12 @@ $('#bmenu').addEventListener('click', (e) => {
 let chat = { sum: { unread: 0, threads: [] }, kidId: null, msgs: [], sig: '' };
 let tickT = null;
 const isCoach = () => state.session && state.session.role === 'coach';
-const fmtT = (ts) => new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+const fmtT = (ts) => new Date(ts).toLocaleTimeString(LOC(), { hour: '2-digit', minute: '2-digit' });
 function fmtD(ts) {
   const d = new Date(ts), n = new Date(), y = new Date(); y.setDate(n.getDate() - 1);
-  if (ymd(d) === ymd(n)) return 'Сегодня';
-  if (ymd(d) === ymd(y)) return 'Вчера';
-  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+  if (ymd(d) === ymd(n)) return T('Сегодня');
+  if (ymd(d) === ymd(y)) return T('Вчера');
+  return d.toLocaleDateString(LOC(), { day: 'numeric', month: 'long' });
 }
 function schedule(ms) { clearTimeout(tickT); tickT = setTimeout(tick, ms); }
 async function tick() {
@@ -657,26 +667,26 @@ function openChat(kidId) {
 }
 function showChatList() {
   chat.kidId = null; chat.msgs = []; chat.sig = '';
-  $('#chTitle').textContent = 'Сообщения'; $('#chBack').hidden = true; $('#chForm').hidden = true;
+  $('#chTitle').textContent = T('Сообщения'); $('#chBack').hidden = true; $('#chForm').hidden = true;
   renderChatList();
   chatSummary().catch(() => {});
 }
 function renderChatList() {
   const th = new Map(chat.sum.threads.map((t) => [t.kidId, t]));
   const kids = state.kids.filter((k) => state.parents.some((p) => p.kidId === k.id) || th.has(k.id))
-    .sort((a, b) => ((th.get(b.id) || {}).last || { at: 0 }).at - ((th.get(a.id) || {}).last || { at: 0 }).at || a.name.localeCompare(b.name, 'ru'));
+    .sort((a, b) => ((th.get(b.id) || {}).last || { at: 0 }).at - ((th.get(a.id) || {}).last || { at: 0 }).at || byName(a.name, b.name));
   $('#chBody').innerHTML = kids.length ? kids.map((k) => {
     const t = th.get(k.id) || { unread: 0, last: null };
-    return `<button class="th" data-th="${esc(k.id)}">${chatAva(k)}<div class="tt"><b>${esc(k.name)}</b><span>${t.last ? (t.last.from === 'coach' ? 'Вы: ' : '') + esc(t.last.body) : 'Сообщений пока нет'}</span></div>
+    return `<button class="th" data-th="${esc(k.id)}">${chatAva(k)}<div class="tt"><b>${esc(k.name)}</b><span>${t.last ? (t.last.from === 'coach' ? T('Вы: ') : '') + esc(t.last.body) : T('Сообщений пока нет')}</span></div>
       <div class="tm">${t.last ? fmtT(t.last.at) : ''}${t.unread ? `<br><span class="bdg">${t.unread}</span>` : ''}</div></button>`;
-  }).join('') : '<div class="empty">Пока нет детей с доступом родителя.<br>Создай доступ в карточке ребёнка, и родитель сможет писать тебе.</div>';
+  }).join('') : `<div class="empty">${T('Пока нет детей с доступом родителя.<br>Создай доступ в карточке ребёнка, и родитель сможет писать тебе.')}</div>`;
 }
 async function openThread(kidId) {
   chat.kidId = kidId; chat.msgs = []; chat.sig = '';
   const k = state.kids.find((c) => c.id === kidId);
-  $('#chTitle').textContent = isCoach() ? (k ? k.name : 'Переписка') : 'Сообщения тренеру';
+  $('#chTitle').textContent = isCoach() ? (k ? k.name : T('Переписка')) : T('Сообщения тренеру');
   $('#chBack').hidden = !isCoach(); $('#chForm').hidden = false;
-  $('#chBody').innerHTML = '<div class="empty">Загрузка…</div>';
+  $('#chBody').innerHTML = `<div class="empty">${T('Загрузка…')}</div>`;
   await loadThread(true);
   $('#chText').focus();
 }
@@ -699,7 +709,7 @@ function renderThread(toBottom) {
   body.innerHTML = chat.msgs.length ? chat.msgs.map((m) => {
     const d = fmtD(m.at), sep = d !== day ? `<div class="dsep">${d}</div>` : ''; day = d;
     return sep + `<div class="msg ${m.from === mine ? 'me' : 'them'}">${esc(m.body)}<small>${fmtT(m.at)}${m.from === mine ? (m.read ? ' ✓✓' : ' ✓') : ''}</small></div>`;
-  }).join('') : `<div class="empty">${isCoach() ? 'Напиши первое сообщение родителю.' : 'Здесь можно написать тренеру. Он ответит сюда же.'}</div>`;
+  }).join('') : `<div class="empty">${T(isCoach() ? 'Напиши первое сообщение родителю.' : 'Здесь можно написать тренеру. Он ответит сюда же.')}</div>`;
   if (toBottom || near) body.scrollTop = body.scrollHeight;
 }
 $('#chatBtn').onclick = () => openChat(null);
@@ -732,6 +742,7 @@ document.addEventListener('visibilitychange', async () => {
 });
 window.addEventListener('online', () => { if (dirty) flush(); });
 
+applyStatic();
 (async () => {
   try { status = await api('GET', '/api/status'); } catch { /* офлайн */ }
   try { await loadState(); } catch { state.session = null; }
