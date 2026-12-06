@@ -201,6 +201,10 @@ const DICT = [
   ['Остаться', 'Stay', 'Bleiben'],
   ['Тренеры группы', 'Group coaches', 'Gruppentrainer'],
   ['Тренеры: {c}', 'Coaches: {c}', 'Trainer: {c}'],
+  ['✅ Сегодня уже оценён(а) — можно изменить', '✅ Already rated today — you can edit', '✅ Heute schon bewertet — kann geändert werden'],
+  ['✅ На {d} уже оценён(а) — можно изменить', '✅ Already rated for {d} — you can edit', '✅ Für {d} schon bewertet — kann geändert werden'],
+  ['Обновить оценки', 'Update ratings', 'Bewertungen aktualisieren'],
+  ['Обновлено! {n} ⭐', 'Updated! {n} ⭐', 'Aktualisiert! {n} ⭐'],
   // ответы сервера
   ['Главный тренер', 'Head coach', 'Haupttrainer'],
   ['Тренеры', 'Coaches', 'Trainer'],

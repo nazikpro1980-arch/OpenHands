@@ -217,3 +217,6 @@ dialog::backdrop{background:#0006}
 .gt{display:block;font-size:11px;font-weight:500;opacity:.75;margin-top:1px}
 .gc{display:flex;align-items:center;gap:10px;padding:8px 2px;font-size:15px;cursor:pointer}
 .gc input{width:22px;height:22px;accent-color:#e83e8c;flex:none}
+
+.done{background:#e8f8ee;color:#15803d;border-radius:12px;padding:8px 12px;margin:8px 0 2px;font-size:14px;font-weight:600}
+.tab .ok{color:#16a34a;font-weight:700}.tab.on .ok{color:#fff}

@@ -71,6 +71,15 @@ let ready = false;
 let status = { setup: false, needCode: false };
 let draft = {};
 let draftPhotos = [];
+let draftDate = '', draftNote = '', draftHere = true, loadedKey = null, lastKid = null;
+const sessOn = (c, d) => (c ? c.sessions.find((x) => x.date === d) : null);
+function loadDraft() {
+  const s = sessOn(state.kids[state.active], draftDate);
+  draft = s && s.present !== false ? { ...s.r } : {};
+  draftPhotos = s ? (s.photos || []).slice() : [];
+  draftNote = s ? s.note || '' : '';
+  draftHere = s ? s.present !== false : true;
+}
 let uploading = 0;
 let freshC = {}, coachSure = null;
 let fresh = {}; // только что созданные пароли (kidId -> пароль), живут до перезагрузки
@@ -180,10 +189,14 @@ function render() {
   $('#seg').hidden = isP;
   $('#seg').innerHTML = `<button data-view="kids" class="${state.view === 'kids' ? 'on' : ''}">${T('👧 Дети')}</button><button data-view="rank" class="${state.view === 'rank' ? 'on' : ''}">${T('🏆 Рейтинг месяца')}</button>`;
   if (!isP && state.view === 'rank') { $('#tabs').innerHTML = ''; renderRank(vis); return; }
-  $('#tabs').innerHTML = isP ? '' : vis.map((i) => `<button class="tab ${i === state.active ? 'on' : ''}" data-i="${i}">${esc(k[i].name)}</button>`).join('') + `<button class="tab add" id="addBtn">${T('+ Добавить')}</button>`;
+  $('#tabs').innerHTML = isP ? '' : vis.map((i) => `<button class="tab ${i === state.active ? 'on' : ''}" data-i="${i}">${esc(k[i].name)}${sessOn(k[i], todayStr()) ? ' <span class="ok">✓</span>' : ''}</button>`).join('') + `<button class="tab add" id="addBtn">${T('+ Добавить')}</button>`;
   const v = $('#view');
   if (!k.length || !vis.length) { v.innerHTML = `<div class="card empty">${T('В этой группе пока никого. Нажми «+ Добавить» 👆')}</div>`; return; }
   const c = k[state.active];
+  if (c.id !== lastKid) { lastKid = c.id; draftDate = todayStr(); loadedKey = null; }
+  if (!draftDate) draftDate = todayStr();
+  if (!isP && loadedKey !== c.id + '|' + draftDate) { loadedKey = c.id + '|' + draftDate; loadDraft(); }
+  const rated = sessOn(c, draftDate);
   const total = c.sessions.reduce((a, s) => a + sum(s), 0);
   const pres = c.sessions.filter((s) => s.present !== false);
   const avg = pres.length ? pres.reduce((a, s) => a + sum(s) / CRITERIA.length, 0) / pres.length : 0;
@@ -210,14 +223,15 @@ function render() {
   ${infoCard(c, isP)}
   ${isP ? '' : `<div class="card">
     <h3>${T('Оценить тренировку')}</h3>
-    <input type="date" id="date" value="${todayStr()}">
-    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>${T('✅ Был(а) на тренировке')}</span><input type="checkbox" id="here" checked style="width:26px;height:26px;accent-color:#e83e8c"></label>
-    <div id="crits">${CRITERIA.map((cr) => `<div class="row"><span>${T(cr.name)}</span>
+    <input type="date" id="date" value="${draftDate}">
+    ${rated ? `<div class="done">${draftDate === todayStr() ? T('✅ Сегодня уже оценён(а) — можно изменить') : T('✅ На {d} уже оценён(а) — можно изменить', { d: fmt(draftDate) })}</div>` : ''}
+    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>${T('✅ Был(а) на тренировке')}</span><input type="checkbox" id="here" ${draftHere ? 'checked' : ''} style="width:26px;height:26px;accent-color:#e83e8c"></label>
+    <div id="crits" ${draftHere ? '' : 'hidden'}>${CRITERIA.map((cr) => `<div class="row"><span>${T(cr.name)}</span>
       <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">★</button>`).join('')}</div></div>`).join('')}</div>
     <div class="row" style="border:0;padding-bottom:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto">${T('📷 Добавить фото')}</button><span class="up" id="upl"></span></div>
     <div class="thumbs" id="dph">${draftThumbs()}</div>
-    <input type="text" id="note" placeholder="${T('Комментарий (необязательно)')}" maxlength="120">
-    <button class="btn" id="saveS">${T('Сохранить оценки')}</button>
+    <input type="text" id="note" placeholder="${T('Комментарий (необязательно)')}" maxlength="120" value="${esc(draftNote)}">
+    <button class="btn" id="saveS">${T(rated ? 'Обновить оценки' : 'Сохранить оценки')}</button>
   </div>
   ${accessCard(c)}`}
   <div class="card">
@@ -323,7 +337,7 @@ $('#auth').addEventListener('submit', async (e) => {
     } else {
       await api('POST', '/api/login', { login: l, password: p });
     }
-    await loadState(); state.view = 'kids'; state.group = 'all'; draft = {}; render(); schedule(0);
+    await loadState(); state.view = 'kids'; state.group = 'all'; loadedKey = null; lastKid = null; render(); schedule(0);
   } catch (err) { aErr(err.message); }
 });
 
@@ -428,7 +442,7 @@ document.addEventListener('click', async (e) => {
   const t = e.target, id = t.id;
   const c = state.kids[state.active];
   const b = t.closest('button');
-  if (t.closest('.tab[data-i]')) { state.active = +t.closest('.tab').dataset.i; draft = {}; draftPhotos = []; render(); return; }
+  if (t.closest('.tab[data-i]')) { state.active = +t.closest('.tab').dataset.i; render(); return; }
   if (id === 'addBtn') { $('#newName').value = ''; $('#nBirth').value = ''; $('#nParent').value = ''; $('#nPhone').value = ''; $('#nLogin').value = ''; $('#nPass').value = ''; $('#dlg').showModal(); return; }
   if (t.classList.contains('star') && t.dataset.v) {
     draft[t.parentNode.dataset.c] = +t.dataset.v;
@@ -440,18 +454,19 @@ document.addEventListener('click', async (e) => {
     if (uploading) { toast(T('Фото ещё загружается…')); return; }
     const date = $('#date').value;
     if (!date) { toast(T('Выбери дату')); return; }
+    const was = !!sessOn(c, date);
     c.sessions = c.sessions.filter((s) => s.date !== date);
     c.sessions.push({ date, present: here, r: here ? { ...draft } : {}, note: $('#note').value.trim(), photos: draftPhotos.slice() });
     c.sessions.sort((a, z) => a.date.localeCompare(z.date));
-    const n = here ? sum({ r: draft }) : 0; draft = {}; draftPhotos = []; save(); render();
-    toast(here ? T('Сохранено! +{n} ⭐', { n }) : T('Отмечено: не был(а)')); return;
+    const n = here ? sum({ r: draft }) : 0; draftDate = date; loadedKey = null; save(); render();
+    toast(here ? T(was ? 'Обновлено! {n} ⭐' : 'Сохранено! +{n} ⭐', { n }) : T('Отмечено: не был(а)')); return;
   }
-  if (t.dataset.rm !== undefined) { c.sessions.splice(+t.dataset.rm, 1); save(); render(); return; }
+  if (t.dataset.rm !== undefined) { c.sessions.splice(+t.dataset.rm, 1); loadedKey = null; save(); render(); return; }
   if (id === 'del') {
     if (t.dataset.sure) {
       state.kids.splice(state.active, 1);
       state.parents = state.parents.filter((p) => state.kids.some((k) => k.id === p.kidId));
-      state.active = 0; save(); render();
+      state.active = 0; loadedKey = null; save(); render();
     } else { t.dataset.sure = 1; t.textContent = T('точно удалить?'); }
     return;
   }
@@ -516,10 +531,12 @@ document.addEventListener('change', async (e) => {
     }
     return;
   }
-  if (e.target.id === 'here') $('#crits').hidden = !e.target.checked;
+  if (e.target.id === 'date') { if (e.target.value) { draftDate = e.target.value; render(); } return; }
+  if (e.target.id === 'here') { draftHere = e.target.checked; $('#crits').hidden = !e.target.checked; }
   if (e.target.id === 'kg') { state.kids[state.active].gid = e.target.value || null; save(); render(); toast(T('Группа изменена')); }
 });
 
+document.addEventListener('input', (e) => { if (e.target.id === 'note') draftNote = e.target.value; });
 $('#addForm').addEventListener('submit', async () => {
   const n = $('#newName').value.trim(), l = $('#nLogin').value.trim(), p = $('#nPass').value.trim();
   if (!n) return;
@@ -529,7 +546,7 @@ $('#addForm').addEventListener('submit', async () => {
     id: rid(), name: n, gid: (state.group !== 'all' && state.group !== 'none') ? state.group : null,
     birth: $('#nBirth').value || '', parent: $('#nParent').value.trim(), phone: ph, avatar: null, sessions: [],
   };
-  state.kids.push(kid); state.active = state.kids.length - 1; draft = {}; save(); render();
+  state.kids.push(kid); state.active = state.kids.length - 1; loadedKey = null; save(); render();
   if (l || p) await mkParent(kid, l, p);
 });
 $('#nGen').onclick = () => { $('#nPass').value = genPw(); };
@@ -609,7 +626,7 @@ $('#outYes').onclick = async () => {
   $('#outDlg').close();
   await flush();
   try { await api('POST', '/api/logout'); } catch { /* всё равно выходим */ }
-  state.session = null; state.kids = []; state.parents = []; state.coaches = []; state.groups = []; state.kom = {}; fresh = {}; freshC = {}; coachSure = null; draft = {};
+  state.session = null; state.kids = []; state.parents = []; state.coaches = []; state.groups = []; state.kom = {}; fresh = {}; freshC = {}; coachSure = null; draft = {}; draftPhotos = []; loadedKey = null; lastKid = null;
   try { status = await api('GET', '/api/status'); } catch { /* оставляем прежний */ }
   render();
 };
