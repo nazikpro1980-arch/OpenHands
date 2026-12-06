@@ -1,0 +1,30 @@
+# Сайт + автоматический HTTPS (Caddy). Запуск: docker compose up -d --build
+# Рядом нужен файл .env с двумя строками:
+#   DOMAIN=твой-сайт.duckdns.org
+#   SETUP_CODE=секретное-слово
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      TRUST_PROXY: "1"
+      SETUP_CODE: ${SETUP_CODE:?задай SETUP_CODE в файле .env}
+    volumes:
+      - gymdata:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?задай DOMAIN в файле .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+
+volumes:
+  gymdata:
+  caddydata:

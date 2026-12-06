@@ -33,6 +33,18 @@ docker run -d -p 3000:3000 -v gymdata:/data \
   -e SETUP_CODE=придумай-код -e TRUST_PROXY=1 gym-stars
 ```
 
+### Бесплатно на своём сервере (Oracle Cloud Always Free)
+
+В репозитории есть `docker-compose.yml` (сайт + автоматический HTTPS через Caddy) и `backup.sh` (копия базы).
+На сервере с Docker:
+
+```bash
+git clone -b claude/fervent-brown-k60nyw https://github.com/nazikpro1980-arch/OpenHands.git
+cd OpenHands/gym-stars
+printf 'DOMAIN=твой-сайт.duckdns.org\nSETUP_CODE=секретное-слово\n' > .env
+docker compose up -d --build
+```
+
 ### Переменные окружения
 
 | Переменная | По умолчанию | Для чего |
