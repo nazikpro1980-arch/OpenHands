@@ -213,3 +213,7 @@ dialog::backdrop{background:#0006}
 
 .cloud h5{margin:10px 0 4px;font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
 .row2{display:flex;gap:6px}.row2 .gnew{margin-top:6px}.row2 #cGen{flex:0 0 52px}
+
+.gt{display:block;font-size:11px;font-weight:500;opacity:.75;margin-top:1px}
+.gc{display:flex;align-items:center;gap:10px;padding:8px 2px;font-size:15px;cursor:pointer}
+.gc input{width:22px;height:22px;accent-color:#e83e8c;flex:none}

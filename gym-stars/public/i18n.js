@@ -199,6 +199,8 @@ const DICT = [
   ['Выйти из аккаунта?', 'Log out of the account?', 'Vom Konto abmelden?'],
   ['Да, выйти', 'Yes, log out', 'Ja, abmelden'],
   ['Остаться', 'Stay', 'Bleiben'],
+  ['Тренеры группы', 'Group coaches', 'Gruppentrainer'],
+  ['Тренеры: {c}', 'Coaches: {c}', 'Trainer: {c}'],
   // ответы сервера
   ['Главный тренер', 'Head coach', 'Haupttrainer'],
   ['Тренеры', 'Coaches', 'Trainer'],

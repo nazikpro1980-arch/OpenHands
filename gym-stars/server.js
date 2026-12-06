@@ -352,7 +352,7 @@ async function route(req, res, url) {
   }
 
   if (p === '/api/state' && m === 'PUT') {
-    needCoach(currentUser(req));
+    const me = needCoach(currentUser(req));
     const b = await readBody(req);
     const clean = cleanState(b);
     db.exec('BEGIN IMMEDIATE');
@@ -362,6 +362,15 @@ async function route(req, res, url) {
         db.exec('ROLLBACK');
         return send(res, 409, { error: 'conflict', rev: cur.rev });
       }
+      // тренеры групп: меняет только главный тренер, остальные сохраняют прежний список
+      const logins = new Map(db.prepare("SELECT login FROM users WHERE role='coach'").all().map((r) => [r.login.toLowerCase(), r.login]));
+      const old = new Map(cur.data.groups.map((g) => [g.id, g.coaches || []]));
+      clean.groups.forEach((g, i) => {
+        if (me.is_admin) {
+          const src = Array.isArray(b.groups[i].coaches) ? b.groups[i].coaches : [];
+          g.coaches = [...new Set(src.filter((x) => typeof x === 'string' && logins.has(x.toLowerCase())).map((x) => logins.get(x.toLowerCase())))].slice(0, 20);
+        } else g.coaches = (old.get(g.id) || []).filter((x) => logins.has(x.toLowerCase()));
+      });
       db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify(clean));
       const ids = clean.kids.map((k) => k.id);
       const parents = db.prepare("SELECT id,kid_id FROM users WHERE role='parent'").all();
@@ -407,11 +416,16 @@ async function route(req, res, url) {
   if (com) {
     const me = needAdmin(currentUser(req));
     let login; try { login = decodeURIComponent(com[1]); } catch { throw bad('Неверный путь'); }
-    const row = db.prepare("SELECT id,is_admin FROM users WHERE role='coach' AND login=?").get(login);
+    const row = db.prepare("SELECT id,is_admin,login FROM users WHERE role='coach' AND login=?").get(login);
     if (!row) throw httpErr(404, 'Тренер не найден');
     if (row.id === me.id || row.is_admin) throw httpErr(403, 'Главного тренера менять нельзя');
     if (m === 'DELETE' && !com[2]) {
       db.prepare('DELETE FROM users WHERE id=?').run(row.id);
+      const cur = getApp();
+      if (cur.data.groups.some((g) => (g.coaches || []).includes(row.login))) {
+        cur.data.groups.forEach((g) => { g.coaches = (g.coaches || []).filter((x) => x !== row.login); });
+        db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify(cur.data));
+      }
       return send(res, 200, { ok: true });
     }
     if (m === 'PUT' && com[2]) {

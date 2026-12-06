@@ -12,6 +12,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const sum = (s) => Object.values(s.r).reduce((a, b) => a + b, 0);
 const fmt = (d) => new Date(d + 'T00:00').toLocaleDateString(LOC(), { day: 'numeric', month: 'long' });
+const trainers = (g) => (g && g.coaches && g.coaches.length) ? g.coaches.map(esc).join(', ') : '';
 const byName = (a, b) => a.localeCompare(b, LOC());
 const pad = (n) => String(n).padStart(2, '0');
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -173,7 +174,8 @@ function render() {
   const inG = (c) => state.group === 'all' || (state.group === 'none' ? !c.gid : c.gid === state.group);
   const vis = isP ? [0] : k.map((c, i) => i).filter((i) => inG(k[i])).sort((a, b) => byName(k[a].name, k[b].name));
   if (!vis.includes(state.active)) state.active = vis[0] ?? 0;
-  $('#gname').textContent = isP ? T('Кабинет родителя') : T('Группа: {g}', { g: gnTitle(true) });
+  const curG = state.groups.find((g) => g.id === state.group);
+  $('#gname').textContent = isP ? T('Кабинет родителя') : T('Группа: {g}', { g: gnTitle(true) }) + (curG && curG.coaches && curG.coaches.length ? ' · 👤 ' + curG.coaches.join(', ') : '');
   $('#hlang').innerHTML = langBar();
   $('#seg').hidden = isP;
   $('#seg').innerHTML = `<button data-view="kids" class="${state.view === 'kids' ? 'on' : ''}">${T('👧 Дети')}</button><button data-view="rank" class="${state.view === 'rank' ? 'on' : ''}">${T('🏆 Рейтинг месяца')}</button>`;
@@ -194,7 +196,7 @@ function render() {
     <div class="top">
       ${avatarHtml(c, isP)}
       <div style="flex:1"><h2>${esc(c.name)}</h2><div class="lvl">${T(lvl[1])}</div>
-        ${isP ? `<div class="lvl">${esc(gname)}</div>` : `<select class="sel" id="kg"><option value="">${T('Без группы')}</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
+        ${isP ? `<div class="lvl">${esc(gname)}</div>${trainers(state.groups.find((g) => g.id === c.gid)) ? `<div class="lvl">${esc(T('Тренеры: {c}', { c: '' }))}${trainers(state.groups.find((g) => g.id === c.gid))}</div>` : ''}` : `<select class="sel" id="kg"><option value="">${T('Без группы')}</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
       ${isP ? '' : `<button class="btn ghost" id="del">${T('удалить')}</button>`}
     </div>
     <div class="stats">
@@ -371,7 +373,7 @@ function renderMenu() {
   const k = state.kids, cnt = (id) => k.filter((c) => c.gid === id).length, none = k.filter((c) => !c.gid).length;
   $('#menu').innerHTML = `<h4>${T('👭 Группы')}</h4>
    <div class="gi"><button class="gb ${state.group === 'all' ? 'on' : ''}" data-g="all">${T('Все дети')} <span>${k.length}</span></button></div>
-   ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}">${esc(g.name)} <span>${cnt(g.id)}</span></button><button class="ge" data-ge="${esc(g.id)}" aria-label="${T('Изменить')}">✏️</button></div>`).join('')}
+   ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}"><div>${esc(g.name)}${trainers(g) ? `<small class="gt">👤 ${trainers(g)}</small>` : ''}</div> <span>${cnt(g.id)}</span></button><button class="ge" data-ge="${esc(g.id)}" aria-label="${T('Изменить')}">✏️</button></div>`).join('')}
    ${none ? `<div class="gi"><button class="gb ${state.group === 'none' ? 'on' : ''}" data-g="none">${T('Без группы')} <span>${none}</span></button></div>` : ''}
    <button class="gnew" id="gNew">${T('+ Новая группа')}</button>`;
 }
@@ -379,6 +381,12 @@ function openG(id) {
   editG = id; const g = state.groups.find((x) => x.id === id);
   $('#gTitle').textContent = T(g ? 'Изменить группу' : 'Новая группа');
   $('#gInput').value = g ? g.name : ''; $('#gDel').hidden = !g;
+  const adm = state.session.admin;
+  $('#gCoachBox').hidden = !adm;
+  if (adm) {
+    const sel = new Set(g ? (g.coaches || []) : []);
+    $('#gCoachList').innerHTML = state.coaches.map((c) => `<label class="gc"><input type="checkbox" value="${esc(c.login)}" ${sel.has(c.login) ? 'checked' : ''}><span>${esc(c.login)}${c.admin ? ' ★' : ''}</span></label>`).join('');
+  }
   menuOpen(false); $('#gdlg').showModal();
 }
 /* ---------- облачко доступов ---------- */
@@ -575,8 +583,9 @@ $('#kmenu').addEventListener('click', async (e) => {
 $('#gCancel').onclick = () => $('#gdlg').close();
 $('#gForm').addEventListener('submit', (e) => {
   e.preventDefault(); const n = $('#gInput').value.trim(); if (!n) return;
-  if (editG) state.groups.find((x) => x.id === editG).name = n;
-  else { const id = 'g' + rid().slice(1); state.groups.push({ id, name: n }); state.group = id; }
+  const cs = state.session.admin ? [...document.querySelectorAll('#gCoachList input:checked')].map((i) => i.value) : null;
+  if (editG) { const g = state.groups.find((x) => x.id === editG); g.name = n; if (cs) g.coaches = cs; }
+  else { const id = 'g' + rid().slice(1); state.groups.push({ id, name: n, coaches: cs || [] }); state.group = id; }
   save(); $('#gdlg').close(); render(); toast(T('Группа сохранена'));
 });
 $('#gDel').onclick = () => {

@@ -327,3 +327,25 @@ test('главный тренер выдаёт доступы другим тр�
   assert.equal((await client()('POST', '/api/login', { login: 'anna', password: 'new-pass1' })).status, 401);
   assert.equal((await boss('DELETE', '/api/coaches/anna')).status, 404);
 });
+
+test('тренеры групп: назначает главный, остальные не меняют, удаление тренера чистит группы', async () => {
+  const boss = client();
+  await boss('POST', '/api/login', { login: 'coach', password: 'secret1' });
+  await boss('POST', '/api/coaches', { login: 'dina', password: 'dina-pass1' });
+  let st = (await boss('GET', '/api/state')).body;
+  const gs = st.groups.map((g, i) => (i === 0 ? { ...g, coaches: ['DINA', 'coach', 'ghost', 5] } : g));
+  assert.equal((await boss('PUT', '/api/state', { rev: st.rev, groups: gs, kom: st.kom, kids: st.kids })).status, 200);
+  st = (await boss('GET', '/api/state')).body;
+  assert.deepEqual(st.groups[0].coaches, ['dina', 'coach']); // только существующие, с правильным регистром
+
+  const dina = client();
+  await dina('POST', '/api/login', { login: 'dina', password: 'dina-pass1' });
+  let ds = (await dina('GET', '/api/state')).body;
+  assert.deepEqual(ds.groups[0].coaches, ['dina', 'coach']);
+  const hack = ds.groups.map((g) => ({ ...g, coaches: [] }));
+  assert.equal((await dina('PUT', '/api/state', { rev: ds.rev, groups: hack, kom: ds.kom, kids: ds.kids })).status, 200);
+  assert.deepEqual((await boss('GET', '/api/state')).body.groups[0].coaches, ['dina', 'coach']); // не изменилось
+
+  assert.equal((await boss('DELETE', '/api/coaches/dina')).status, 200);
+  assert.deepEqual((await boss('GET', '/api/state')).body.groups[0].coaches, ['coach']);
+});
