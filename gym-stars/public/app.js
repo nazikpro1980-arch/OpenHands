@@ -149,8 +149,11 @@ function render() {
   $('#burger').hidden = !sess || sess.role !== 'coach';
   $('#keys').hidden = !sess || sess.role !== 'coach';
   $('#logout').hidden = !sess;
+  $('#bell').hidden = !sess || sess.role !== 'coach';
+  $('#chatBtn').hidden = !sess;
   $('#auth').hidden = !!sess;
   setCst();
+  updateBadges();
   if (!sess) { renderAuth(); return; }
   const k = state.kids;
   const isP = sess.role === 'parent';
@@ -306,7 +309,7 @@ $('#auth').addEventListener('submit', async (e) => {
     } else {
       await api('POST', '/api/login', { login: l, password: p });
     }
-    await loadState(); state.view = 'kids'; state.group = 'all'; draft = {}; render();
+    await loadState(); state.view = 'kids'; state.group = 'all'; draft = {}; render(); schedule(0);
   } catch (err) { aErr(err.message); }
 });
 
@@ -350,7 +353,8 @@ function renderRank(vis) {
 
 /* ---------- меню групп ---------- */
 let editG = null;
-function menuOpen(o) { $('#menu').hidden = !o; $('#ov').hidden = !o && $('#kmenu').hidden; if (o) renderMenu(); }
+function ovSync() { $('#ov').hidden = $('#menu').hidden && $('#kmenu').hidden && $('#bmenu').hidden; }
+function menuOpen(o) { $('#menu').hidden = !o; ovSync(); if (o) renderMenu(); }
 function renderMenu() {
   const k = state.kids, cnt = (id) => k.filter((c) => c.gid === id).length, none = k.filter((c) => !c.gid).length;
   $('#menu').innerHTML = `<h4>👭 Группы</h4>
@@ -366,7 +370,7 @@ function openG(id) {
   menuOpen(false); $('#gdlg').showModal();
 }
 /* ---------- облачко доступов ---------- */
-function kOpen(o) { $('#kmenu').hidden = !o; $('#ov').hidden = !o && $('#menu').hidden; if (o) renderKeys(); }
+function kOpen(o) { $('#kmenu').hidden = !o; ovSync(); if (o) renderKeys(); }
 function renderKeys() {
   const kids = [...state.kids].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   $('#kmenu').innerHTML = `<h4>🔑 Доступы</h4>
@@ -495,11 +499,12 @@ $('#addForm').addEventListener('submit', async () => {
 $('#nGen').onclick = () => { $('#nPass').value = genPw(); };
 $('#addCancel').onclick = () => $('#dlg').close();
 $('#imgClose').onclick = () => $('#imgDlg').close();
-['#dlg', '#gdlg', '#pwDlg', '#outDlg', '#imgDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
+['#dlg', '#gdlg', '#pwDlg', '#outDlg', '#imgDlg', '#chatDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
 
-$('#burger').onclick = () => { kOpen(false); menuOpen($('#menu').hidden); };
-$('#keys').onclick = () => { menuOpen(false); kOpen($('#kmenu').hidden); };
-$('#ov').onclick = () => { $('#menu').hidden = true; $('#kmenu').hidden = true; $('#ov').hidden = true; };
+$('#burger').onclick = () => { kOpen(false); bOpen(false); menuOpen($('#menu').hidden); };
+$('#keys').onclick = () => { menuOpen(false); bOpen(false); kOpen($('#kmenu').hidden); };
+$('#bell').onclick = () => { menuOpen(false); kOpen(false); bOpen($('#bmenu').hidden); };
+$('#ov').onclick = () => { $('#menu').hidden = true; $('#kmenu').hidden = true; $('#bmenu').hidden = true; $('#ov').hidden = true; };
 $('#menu').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.g) { state.group = b.dataset.g; menuOpen(false); render(); }
@@ -544,7 +549,7 @@ $('#pwForm').addEventListener('submit', async (e) => {
   catch (err) { $('#pwErr').textContent = err.message; }
 });
 
-$('#logout').onclick = () => { menuOpen(false); kOpen(false); $('#outDlg').showModal(); };
+$('#logout').onclick = () => { menuOpen(false); kOpen(false); bOpen(false); $('#outDlg').showModal(); };
 $('#outNo').onclick = () => $('#outDlg').close();
 $('#outYes').onclick = async () => {
   $('#outDlg').close();
@@ -555,10 +560,173 @@ $('#outYes').onclick = async () => {
   render();
 };
 
+
+/* ---------- напоминания о днях рождения ---------- */
+const SEEN_KEY = 'gym-seen';
+const yw = (n) => { const a = n % 10, b = n % 100; return n + ' ' + ((a === 1 && b !== 11) ? 'год' : (a >= 2 && a <= 4 && (b < 10 || b >= 20)) ? 'года' : 'лет'); };
+const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+function seenSet() { try { return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || '[]')); } catch { return new Set(); } }
+function markSeen(keys) {
+  const s = seenSet(); keys.forEach((k) => s.add(k));
+  try { localStorage.setItem(SEEN_KEY, JSON.stringify([...s].slice(-300))); } catch { /* без хранилища */ }
+}
+function birthdays() {
+  const now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate()), out = [];
+  for (const k of state.kids) {
+    if (!k.birth) continue;
+    const [y, m, d] = k.birth.split('-').map(Number);
+    let next = new Date(today.getFullYear(), m - 1, d);
+    if (next < today) next = new Date(today.getFullYear() + 1, m - 1, d);
+    out.push({ kid: k, date: next, days: Math.round((next - today) / 864e5), turns: next.getFullYear() - y });
+  }
+  return out.sort((a, b) => a.days - b.days || a.kid.name.localeCompare(b.kid.name, 'ru'));
+}
+const bKey = (r) => r.kid.id + '|' + ymd(r.date) + '|' + r.days;
+const activeRem = () => birthdays().filter((r) => r.days <= 1);
+const activeUnseen = () => { const s = seenSet(); return activeRem().filter((r) => !s.has(bKey(r))); };
+
+function setBadge(el, n) { el.hidden = !n; el.textContent = n > 99 ? '99+' : String(n); }
+function updateBadges() {
+  const coach = !!state.session && state.session.role === 'coach';
+  const msgs = state.session ? (chat.sum.unread || 0) : 0, rem = coach ? activeUnseen().length : 0;
+  setBadge($('#chatN'), msgs); setBadge($('#bellN'), rem);
+  document.title = (msgs + rem ? `(${msgs + rem}) ` : '') + 'Звёздочки — художественная гимнастика';
+}
+function bOpen(o) {
+  $('#bmenu').hidden = !o; ovSync();
+  if (!o) return;
+  renderBell();
+  markSeen(activeRem().map(bKey)); updateBadges();
+}
+function renderBell() {
+  const seen = seenSet(), rem = activeRem(), all = birthdays(), soon = all.filter((r) => r.days > 1 && r.days <= 30);
+  const hasAcc = (id) => state.parents.some((p) => p.kidId === id);
+  $('#bmenu').innerHTML = '<h4>🔔 Напоминания</h4>'
+    + (rem.length ? rem.map((r) => {
+      const ph = (r.kid.phone || '').replace(/[^0-9+]/g, '');
+      return `<div class="rm ${seen.has(bKey(r)) ? '' : 'new'}"><b>🎂 ${r.days === 0 ? 'Сегодня' : 'Завтра'} день рождения — ${esc(r.kid.name)}</b>
+        <div class="sub">Исполнится ${yw(r.turns)}${r.kid.parent ? ' · родитель: ' + esc(r.kid.parent) : ''}</div>
+        <div class="acts">${ph ? `<a href="tel:${esc(ph)}">📞 Позвонить</a>` : ''}${hasAcc(r.kid.id) ? `<button data-chat="${esc(r.kid.id)}">💬 Написать</button>` : ''}<button data-open="${esc(r.kid.id)}">Открыть</button></div></div>`;
+    }).join('') : '<div class="note" style="margin-bottom:6px">Сейчас напоминаний нет 🎈</div>')
+    + (soon.length ? '<h5>Ближайшие 30 дней</h5>' + soon.map((r) => `<div class="soon"><span>${esc(r.kid.name)}</span><span>${r.date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })} · ${r.days} дн.</span></div>`).join('') : '')
+    + (all.length ? '' : '<div class="note">Укажи дату рождения в карточке ребёнка, и я напомню за день.</div>');
+}
+$('#bmenu').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.chat) { bOpen(false); openChat(b.dataset.chat); }
+  else if (b.dataset.open) {
+    const i = state.kids.findIndex((c) => c.id === b.dataset.open); if (i < 0) return;
+    state.active = i; state.view = 'kids'; state.group = 'all'; bOpen(false); render();
+  }
+});
+
+/* ---------- мини-мессенджер ---------- */
+let chat = { sum: { unread: 0, threads: [] }, kidId: null, msgs: [], sig: '' };
+let tickT = null;
+const isCoach = () => state.session && state.session.role === 'coach';
+const fmtT = (ts) => new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+function fmtD(ts) {
+  const d = new Date(ts), n = new Date(), y = new Date(); y.setDate(n.getDate() - 1);
+  if (ymd(d) === ymd(n)) return 'Сегодня';
+  if (ymd(d) === ymd(y)) return 'Вчера';
+  return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+}
+function schedule(ms) { clearTimeout(tickT); tickT = setTimeout(tick, ms); }
+async function tick() {
+  const open = $('#chatDlg').open;
+  if (state.session && !document.hidden) {
+    try {
+      await chatSummary();
+      if (open && chat.kidId) await loadThread(false);
+    } catch (e) { if (e.status === 401) { state.session = null; render(); } }
+  }
+  schedule(open ? 3000 : 12000);
+}
+async function chatSummary() {
+  chat.sum = await api('GET', '/api/chat/summary');
+  updateBadges();
+  if ($('#chatDlg').open && !chat.kidId && isCoach()) renderChatList();
+}
+function chatAva(k) {
+  return `<div class="ava">${k.avatar ? `<img src="${photoUrl(k.avatar)}" alt="">` : esc(k.name[0].toUpperCase())}</div>`;
+}
+function openChat(kidId) {
+  if (!state.session) return;
+  $('#chatDlg').showModal();
+  if (isCoach() && !kidId) showChatList(); else openThread(kidId || state.session.kidId);
+}
+function showChatList() {
+  chat.kidId = null; chat.msgs = []; chat.sig = '';
+  $('#chTitle').textContent = 'Сообщения'; $('#chBack').hidden = true; $('#chForm').hidden = true;
+  renderChatList();
+  chatSummary().catch(() => {});
+}
+function renderChatList() {
+  const th = new Map(chat.sum.threads.map((t) => [t.kidId, t]));
+  const kids = state.kids.filter((k) => state.parents.some((p) => p.kidId === k.id) || th.has(k.id))
+    .sort((a, b) => ((th.get(b.id) || {}).last || { at: 0 }).at - ((th.get(a.id) || {}).last || { at: 0 }).at || a.name.localeCompare(b.name, 'ru'));
+  $('#chBody').innerHTML = kids.length ? kids.map((k) => {
+    const t = th.get(k.id) || { unread: 0, last: null };
+    return `<button class="th" data-th="${esc(k.id)}">${chatAva(k)}<div class="tt"><b>${esc(k.name)}</b><span>${t.last ? (t.last.from === 'coach' ? 'Вы: ' : '') + esc(t.last.body) : 'Сообщений пока нет'}</span></div>
+      <div class="tm">${t.last ? fmtT(t.last.at) : ''}${t.unread ? `<br><span class="bdg">${t.unread}</span>` : ''}</div></button>`;
+  }).join('') : '<div class="empty">Пока нет детей с доступом родителя.<br>Создай доступ в карточке ребёнка, и родитель сможет писать тебе.</div>';
+}
+async function openThread(kidId) {
+  chat.kidId = kidId; chat.msgs = []; chat.sig = '';
+  const k = state.kids.find((c) => c.id === kidId);
+  $('#chTitle').textContent = isCoach() ? (k ? k.name : 'Переписка') : 'Сообщения тренеру';
+  $('#chBack').hidden = !isCoach(); $('#chForm').hidden = false;
+  $('#chBody').innerHTML = '<div class="empty">Загрузка…</div>';
+  await loadThread(true);
+  $('#chText').focus();
+}
+async function loadThread(force) {
+  const kid = chat.kidId; if (!kid) return;
+  const j = await api('GET', '/api/chat/' + kid);
+  if (chat.kidId !== kid) return;
+  chat.msgs = j.messages;
+  const mine = isCoach() ? 'coach' : 'parent';
+  if (chat.msgs.some((m) => m.from !== mine && !m.read)) {
+    await api('POST', '/api/chat/' + kid + '/read').catch(() => {});
+    chatSummary().catch(() => {});
+  }
+  const sig = chat.msgs.map((m) => m.id + ':' + (m.read ? 1 : 0)).join(',');
+  if (force || sig !== chat.sig) { chat.sig = sig; renderThread(force); }
+}
+function renderThread(toBottom) {
+  const body = $('#chBody'), near = body.scrollHeight - body.scrollTop - body.clientHeight < 80, mine = isCoach() ? 'coach' : 'parent';
+  let day = '';
+  body.innerHTML = chat.msgs.length ? chat.msgs.map((m) => {
+    const d = fmtD(m.at), sep = d !== day ? `<div class="dsep">${d}</div>` : ''; day = d;
+    return sep + `<div class="msg ${m.from === mine ? 'me' : 'them'}">${esc(m.body)}<small>${fmtT(m.at)}${m.from === mine ? (m.read ? ' ✓✓' : ' ✓') : ''}</small></div>`;
+  }).join('') : `<div class="empty">${isCoach() ? 'Напиши первое сообщение родителю.' : 'Здесь можно написать тренеру. Он ответит сюда же.'}</div>`;
+  if (toBottom || near) body.scrollTop = body.scrollHeight;
+}
+$('#chatBtn').onclick = () => openChat(null);
+$('#chClose').onclick = () => $('#chatDlg').close();
+$('#chBack').onclick = () => showChatList();
+$('#chatDlg').addEventListener('close', () => { chat.kidId = null; schedule(500); });
+$('#chBody').addEventListener('click', (e) => { const b = e.target.closest('[data-th]'); if (b) openThread(b.dataset.th); });
+$('#chText').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px'; });
+$('#chText').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('#chForm').requestSubmit(); }
+});
+$('#chForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const t = $('#chText'), text = t.value.trim(); if (!text || !chat.kidId) return;
+  t.disabled = true;
+  try {
+    const m = await api('POST', '/api/chat/' + chat.kidId, { body: text });
+    chat.msgs.push(m); chat.sig = ''; t.value = ''; t.style.height = 'auto'; renderThread(true);
+  } catch (err) { toast(err.message, 3500); }
+  finally { t.disabled = false; t.focus(); }
+});
+
 /* обновление данных при возвращении на вкладку */
 document.addEventListener('visibilitychange', async () => {
   if (!state.session) return;
   if (document.hidden) { if (dirty) flush(); return; }
+  schedule(0); updateBadges();
   if (dirty || pushing) return;
   try { await loadState(); render(); } catch (e) { if (e.status === 401) { state.session = null; render(); } }
 });
@@ -567,6 +735,6 @@ window.addEventListener('online', () => { if (dirty) flush(); });
 (async () => {
   try { status = await api('GET', '/api/status'); } catch { /* офлайн */ }
   try { await loadState(); } catch { state.session = null; }
-  ready = true; render();
+  ready = true; render(); schedule(0);
 })();
 render();

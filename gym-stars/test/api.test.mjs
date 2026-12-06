@@ -227,3 +227,71 @@ test('фото: загрузка, доступ родителю только к 
   const ps = (await parent('GET', '/api/state')).body;
   assert.equal(ps.kid.sessions[0].photos[0], pa);
 });
+
+// ---------- мессенджер ----------
+test('чат: родитель пишет тренеру, счётчики непрочитанных, изоляция переписок', async () => {
+  const coach = client();
+  await coach('POST', '/api/login', { login: 'coach', password: 'secret1' });
+  const st = (await coach('GET', '/api/state')).body;
+  assert.equal((await coach('PUT', '/api/state', {
+    rev: st.rev, groups: st.groups, kom: {},
+    kids: [{ id: 'ca', name: 'Аня', gid: null, sessions: [] }, { id: 'cb', name: 'Белла', gid: null, sessions: [] }, { id: 'cc', name: 'Вера', gid: null, sessions: [] }],
+  })).status, 200);
+  await coach('POST', '/api/parents', { kidId: 'ca', login: 'chatA', password: 'pass-aaa' });
+  await coach('POST', '/api/parents', { kidId: 'cb', login: 'chatB', password: 'pass-bbb' });
+  const pa = client(), pb = client();
+  await pa('POST', '/api/login', { login: 'chatA', password: 'pass-aaa' });
+  await pb('POST', '/api/login', { login: 'chatB', password: 'pass-bbb' });
+
+  assert.equal((await client()('GET', '/api/chat/summary')).status, 401);
+  assert.equal((await pa('POST', '/api/chat/ca', { body: '   ' })).status, 400);
+  assert.equal((await pa('POST', '/api/chat/ca', { body: 'x'.repeat(1001) })).status, 400);
+  assert.equal((await pa('POST', '/api/chat/cb', { body: 'в чужую переписку' })).status, 404); // чужой ребёнок
+  assert.equal((await pa('GET', '/api/chat/cb')).status, 404);
+
+  assert.equal((await pa('POST', '/api/chat/ca', { body: 'Здравствуйте! Завтра придём позже.' })).status, 200);
+  await pa('POST', '/api/chat/ca', { body: 'Спасибо!' });
+  await pb('POST', '/api/chat/cb', { body: '<b>привет</b>' });
+
+  let sum = (await coach('GET', '/api/chat/summary')).body;
+  assert.equal(sum.unread, 3);
+  assert.equal(sum.threads.find((t) => t.kidId === 'ca').unread, 2);
+  assert.equal((await pa('GET', '/api/chat/summary')).body.unread, 0); // у родителя своё
+
+  // тренер открывает переписку Ани: видит сообщения, помечает прочитанными
+  const thread = (await coach('GET', '/api/chat/ca')).body.messages;
+  assert.deepEqual(thread.map((x) => x.from), ['parent', 'parent']);
+  assert.equal(thread[0].read, false);
+  assert.equal((await coach('POST', '/api/chat/ca/read', {})).status, 200);
+  sum = (await coach('GET', '/api/chat/summary')).body;
+  assert.equal(sum.unread, 1); // осталась только Белла
+  assert.equal((await pa('GET', '/api/chat/ca')).body.messages[0].read, true); // родитель видит «прочитано»
+
+  // ответ тренера: родитель видит непрочитанное; чужому родителю не виден
+  assert.equal((await coach('POST', '/api/chat/ca', { body: 'Хорошо, ждём.' })).status, 200);
+  assert.equal((await pa('GET', '/api/chat/summary')).body.unread, 1);
+  assert.equal((await pb('GET', '/api/chat/summary')).body.unread, 0);
+  await pa('POST', '/api/chat/ca/read', {});
+  assert.equal((await pa('GET', '/api/chat/summary')).body.unread, 0);
+
+  // инкрементальная загрузка
+  const lastId = thread[1].id;
+  assert.deepEqual((await coach('GET', '/api/chat/ca?after=' + lastId)).body.messages.map((x) => x.body), ['Хорошо, ждём.']);
+
+  // тренер не пишет ребёнку без доступа родителя и несуществующему
+  assert.equal((await coach('POST', '/api/chat/cc', { body: 'привет' })).status, 409);
+  assert.equal((await coach('POST', '/api/chat/zzzz', { body: 'привет' })).status, 400);
+});
+
+test('чат: переписка удаляется вместе с ребёнком, частота сообщений ограничена', async () => {
+  const coach = client();
+  await coach('POST', '/api/login', { login: 'coach', password: 'secret1' });
+  const pb = client();
+  await pb('POST', '/api/login', { login: 'chatB', password: 'pass-bbb' });
+  let last;
+  for (let i = 0; i < 21; i++) last = await pb('POST', '/api/chat/cb', { body: 'спам ' + i });
+  assert.equal(last.status, 429);
+  const st = (await coach('GET', '/api/state')).body;
+  assert.equal((await coach('PUT', '/api/state', { rev: st.rev, groups: st.groups, kom: {}, kids: st.kids.filter((k) => k.id !== 'cb') })).status, 200);
+  assert.equal((await coach('GET', '/api/chat/summary')).body.threads.some((t) => t.kidId === 'cb'), false);
+});

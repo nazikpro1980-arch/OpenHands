@@ -52,6 +52,15 @@ CREATE TABLE IF NOT EXISTS photos(
   created INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS photos_kid ON photos(kid_id);
+CREATE TABLE IF NOT EXISTS messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kid_id TEXT NOT NULL,
+  from_role TEXT NOT NULL CHECK(from_role IN ('coach','parent')),
+  body TEXT NOT NULL,
+  created INTEGER NOT NULL,
+  read INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS msg_kid ON messages(kid_id,id);
 INSERT OR IGNORE INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}');
 `);
 
@@ -125,6 +134,8 @@ const addFail = (k) => {
   f.n += 1; f.until = Date.now() + 10 * 60 * 1000;
   fails.set(k, f);
 };
+
+const chatRate = new Map();
 
 /* ---------- сессии ---------- */
 function parseCookies(req) {
@@ -344,6 +355,9 @@ async function route(req, res, url) {
       for (const pr of parents) {
         if (!ids.includes(pr.kid_id)) db.prepare('DELETE FROM users WHERE id=?').run(pr.id);
       }
+      for (const r of db.prepare('SELECT DISTINCT kid_id FROM messages').all()) {
+        if (!ids.includes(r.kid_id)) db.prepare('DELETE FROM messages WHERE kid_id=?').run(r.kid_id);
+      }
       db.exec('COMMIT');
       return send(res, 200, { rev: cur.rev + 1 });
     } catch (e) {
@@ -363,6 +377,62 @@ async function route(req, res, url) {
     const { salt, hash } = await hashPw(pw);
     db.prepare("INSERT INTO users(role,login,salt,hash,kid_id) VALUES('parent',?,?,?,?)").run(l, salt, hash, b.kidId);
     return send(res, 200, { ok: true });
+  }
+
+  if (p === '/api/chat/summary' && m === 'GET') {
+    const u = currentUser(req);
+    if (!u) throw httpErr(401, 'Нужен вход');
+    const last = (row) => row && { from: row.from_role, body: row.body.slice(0, 120), at: row.created };
+    if (u.role === 'parent') {
+      const n = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE kid_id=? AND from_role='coach' AND read=0").get(u.kid_id).n;
+      const l = db.prepare('SELECT * FROM messages WHERE kid_id=? ORDER BY id DESC LIMIT 1').get(u.kid_id);
+      return send(res, 200, { unread: n, threads: [{ kidId: u.kid_id, unread: n, last: last(l) || null }] });
+    }
+    const threads = db.prepare(
+      `SELECT kid_id,
+        SUM(CASE WHEN from_role='parent' AND read=0 THEN 1 ELSE 0 END) AS unread,
+        MAX(id) AS last_id
+       FROM messages GROUP BY kid_id`
+    ).all().map((r) => ({
+      kidId: r.kid_id, unread: r.unread || 0,
+      last: last(db.prepare('SELECT * FROM messages WHERE id=?').get(r.last_id)),
+    }));
+    return send(res, 200, { unread: threads.reduce((a, t) => a + t.unread, 0), threads });
+  }
+
+  const cm = p.match(/^\/api\/chat\/([A-Za-z0-9_-]{2,40})(\/read)?$/);
+  if (cm) {
+    const u = currentUser(req);
+    if (!u) throw httpErr(401, 'Нужен вход');
+    const kidId = cm[1];
+    if (u.role === 'parent' && u.kid_id !== kidId) throw httpErr(404, 'Не найдено');
+    const other = u.role === 'coach' ? 'parent' : 'coach'; // чьи сообщения читаем
+    const out = (r) => ({ id: r.id, from: r.from_role, body: r.body, at: r.created, read: !!r.read });
+    if (m === 'GET' && !cm[2]) {
+      const after = Math.max(0, Number(url.searchParams.get('after')) || 0);
+      const rows = db.prepare('SELECT * FROM (SELECT * FROM messages WHERE kid_id=? AND id>? ORDER BY id DESC LIMIT 200) ORDER BY id').all(kidId, after);
+      return send(res, 200, { messages: rows.map(out) });
+    }
+    if (m === 'POST' && cm[2]) {
+      db.prepare('UPDATE messages SET read=1 WHERE kid_id=? AND from_role=? AND read=0').run(kidId, other);
+      return send(res, 200, { ok: true });
+    }
+    if (m === 'POST' && !cm[2]) {
+      const b = await readBody(req);
+      const text = typeof b.body === 'string' ? b.body.trim() : '';
+      if (!text) throw bad('Пустое сообщение');
+      if (text.length > 1000) throw bad('Сообщение длиннее 1000 символов');
+      if (u.role === 'coach') {
+        if (!getApp().data.kids.some((k) => k.id === kidId)) throw bad('Ребёнок не найден');
+        if (!db.prepare("SELECT 1 FROM users WHERE role='parent' AND kid_id=?").get(kidId)) throw httpErr(409, 'У этого ребёнка нет доступа родителя');
+      }
+      const now = Date.now();
+      const hist = (chatRate.get(u.id) || []).filter((t) => now - t < 60000);
+      if (hist.length >= 20) throw httpErr(429, 'Слишком часто. Подожди минуту.');
+      hist.push(now); chatRate.set(u.id, hist);
+      const r = db.prepare('INSERT INTO messages(kid_id,from_role,body,created) VALUES(?,?,?,?)').run(kidId, u.role, text, now);
+      return send(res, 200, out(db.prepare('SELECT * FROM messages WHERE id=?').get(Number(r.lastInsertRowid))));
+    }
   }
 
   if (p === '/api/photos' && m === 'POST') {

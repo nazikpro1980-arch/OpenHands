@@ -9,10 +9,16 @@
 </head>
 <body>
 <header>
-  <button class="burger" id="burger" aria-label="Меню групп" hidden>☰</button>
-  <button class="burger" id="keys" aria-label="Доступы" hidden>🔑</button>
-  <button class="burger" id="logout" aria-label="Выйти" hidden>🚪</button>
-  <h1>🎀 Звёздочки за тренировку</h1>
+  <div class="hb l">
+    <button class="burger" id="burger" aria-label="Меню групп" hidden>☰</button>
+    <button class="burger" id="bell" aria-label="Напоминания" hidden>🔔<span class="bdg" id="bellN" hidden></span></button>
+  </div>
+  <div class="hb r">
+    <button class="burger" id="chatBtn" aria-label="Сообщения" hidden>💬<span class="bdg" id="chatN" hidden></span></button>
+    <button class="burger" id="keys" aria-label="Доступы" hidden>🔑</button>
+    <button class="burger" id="logout" aria-label="Выйти" hidden>🚪</button>
+  </div>
+  <h1>🎀 Звёздочки<span class="hl"> за тренировку</span></h1>
   <p id="gname">Художественная гимнастика</p>
   <button class="role" id="cst" hidden></button>
 </header>
@@ -71,9 +77,22 @@
 </dialog>
 <input type="file" id="fAvatar" accept="image/*" hidden>
 <input type="file" id="fPhotos" accept="image/*" multiple hidden>
+<dialog id="chatDlg" class="chatdlg">
+  <div class="ch-head">
+    <button class="ch-btn" id="chBack" type="button" aria-label="Назад" hidden>‹</button>
+    <div class="ch-title" id="chTitle">Сообщения</div>
+    <button class="ch-btn" id="chClose" type="button" aria-label="Закрыть">✕</button>
+  </div>
+  <div class="ch-body" id="chBody"></div>
+  <form class="ch-form" id="chForm" hidden>
+    <textarea id="chText" rows="1" maxlength="1000" placeholder="Сообщение…" autocomplete="off"></textarea>
+    <button class="ch-send" type="submit" aria-label="Отправить">➤</button>
+  </form>
+</dialog>
 <div class="ov" id="ov" hidden></div>
 <div class="cloud" id="menu" hidden></div>
 <div class="cloud r" id="kmenu" hidden></div>
+<div class="cloud b" id="bmenu" hidden></div>
 <div class="auth" id="auth" hidden></div>
 <div class="toast" id="toast"></div>
 <script src="/app.js"></script>
