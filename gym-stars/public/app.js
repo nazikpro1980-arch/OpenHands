@@ -1,0 +1,456 @@
+'use strict';
+const CRITERIA = [
+  { id: 'eff', name: 'Старание' },
+  { id: 'toes', name: 'Натянутые носки' },
+  { id: 'tech', name: 'Техника' },
+  { id: 'conc', name: 'Концентрация' },
+];
+const LEVELS = [[0, 'Новичок 🌱'], [20, 'Грация ✨'], [60, 'Звёздочка ⭐'], [120, 'Мастер 🏅'], [250, 'Чемпионка 👑']];
+const MIN_PW = 6;
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sum = (s) => Object.values(s.r).reduce((a, b) => a + b, 0);
+const fmt = (d) => new Date(d + 'T00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+const pad = (n) => String(n).padStart(2, '0');
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const starsRO = (n) => '<div class="stars small">' + [1, 2, 3, 4, 5].map((i) => `<span class="star ${i <= Math.round(n) ? 'f' : ''}">★</span>`).join('') + '</div>';
+function rid() {
+  const a = new Uint8Array(8); crypto.getRandomValues(a);
+  return 'k' + Array.from(a, (x) => (x % 36).toString(36)).join('');
+}
+function genPw() {
+  const al = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const a = new Uint8Array(8); crypto.getRandomValues(a);
+  return Array.from(a, (x) => al[x % al.length]).join('');
+}
+
+/* ---------- состояние ---------- */
+let state = {
+  kids: [], groups: [], kom: {}, parents: [], rev: 0, session: null,
+  active: 0, group: 'all', view: 'kids', month: todayStr().slice(0, 7),
+};
+let ready = false;
+let status = { setup: false, needCode: false };
+let draft = {};
+let fresh = {}; // только что созданные пароли (kidId -> пароль), живут до перезагрузки
+let toastT;
+function toast(t, ms) {
+  const e = $('#toast'); e.textContent = t; e.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('on'), ms || 1800);
+}
+
+/* ---------- сервер ---------- */
+async function api(method, url, body) {
+  const opt = { method, credentials: 'same-origin', headers: {} };
+  if (method !== 'GET') { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body || {}); }
+  let r;
+  try { r = await fetch(url, opt); } catch { throw Object.assign(new Error('Нет связи с сервером'), { status: 0 }); }
+  let j = null;
+  try { j = await r.json(); } catch { /* пусто */ }
+  if (!r.ok) throw Object.assign(new Error((j && j.error) || 'Ошибка ' + r.status), { status: r.status, data: j });
+  return j;
+}
+function applyServer(j) {
+  if (j.role === 'coach') {
+    Object.assign(state, { kids: j.kids, groups: j.groups, kom: j.kom, parents: j.parents, rev: j.rev, session: { role: 'coach', login: j.login } });
+  } else {
+    Object.assign(state, { kids: [j.kid], groups: j.group ? [j.group] : [], kom: {}, parents: [], session: { role: 'parent', kidId: j.kid.id } });
+    state.active = 0;
+  }
+  if (!(state.active >= 0 && state.active < state.kids.length)) state.active = 0;
+}
+const loadState = async () => applyServer(await api('GET', '/api/state'));
+
+/* автосохранение тренера */
+let dirty = false, pushing = null, saveT = null, cst = 'ok';
+function setCst(s) {
+  if (s) cst = s;
+  const e = $('#cst');
+  const coach = state.session && state.session.role === 'coach';
+  e.hidden = !coach;
+  if (coach) e.textContent = { ok: '☁️ сохранено', wait: '⏳ сохраняю…', err: '⚠️ не сохранено — нажми, чтобы повторить' }[cst];
+}
+function save() {
+  if (!state.session || state.session.role !== 'coach') return;
+  dirty = true; setCst('wait');
+  clearTimeout(saveT); saveT = setTimeout(flush, 500);
+}
+async function flush() {
+  clearTimeout(saveT);
+  if (pushing) await pushing;
+  if (!dirty) return true;
+  dirty = false;
+  pushing = (async () => {
+    try {
+      const j = await api('PUT', '/api/state', { rev: state.rev, kids: state.kids, groups: state.groups, kom: state.kom });
+      state.rev = j.rev; return true;
+    } catch (e) {
+      if (e.status === 409) {
+        await loadState().catch(() => {});
+        toast('Данные изменились на другом устройстве — обновил. Повтори действие.', 4000);
+        render(); return false;
+      }
+      if (e.status === 401) { state.session = null; render(); return false; }
+      dirty = true; setCst('err'); return false;
+    }
+  })();
+  const ok = await pushing;
+  pushing = null;
+  if (ok && dirty) return flush();
+  if (ok) setCst('ok');
+  return ok;
+}
+$('#cst').onclick = () => { if (cst === 'err') flush(); };
+
+/* ---------- отрисовка ---------- */
+function render() {
+  const sess = state.session;
+  document.querySelector('main').hidden = !sess;
+  $('#burger').hidden = !sess || sess.role !== 'coach';
+  $('#keys').hidden = !sess || sess.role !== 'coach';
+  $('#logout').hidden = !sess;
+  $('#auth').hidden = !!sess;
+  setCst();
+  if (!sess) { renderAuth(); return; }
+  const k = state.kids;
+  const isP = sess.role === 'parent';
+  if (isP) state.active = 0;
+  if (state.group !== 'all' && state.group !== 'none' && !state.groups.some((g) => g.id === state.group)) state.group = 'all';
+  const inG = (c) => state.group === 'all' || (state.group === 'none' ? !c.gid : c.gid === state.group);
+  const vis = isP ? [0] : k.map((c, i) => i).filter((i) => inG(k[i])).sort((a, b) => k[a].name.localeCompare(k[b].name, 'ru'));
+  if (!vis.includes(state.active)) state.active = vis[0] ?? 0;
+  $('#gname').textContent = isP ? 'Кабинет родителя' : 'Группа: ' + gnTitle(true);
+  $('#seg').hidden = isP;
+  $('#seg').innerHTML = `<button data-view="kids" class="${state.view === 'kids' ? 'on' : ''}">👧 Дети</button><button data-view="rank" class="${state.view === 'rank' ? 'on' : ''}">🏆 Рейтинг месяца</button>`;
+  if (!isP && state.view === 'rank') { $('#tabs').innerHTML = ''; renderRank(vis); return; }
+  $('#tabs').innerHTML = isP ? '' : vis.map((i) => `<button class="tab ${i === state.active ? 'on' : ''}" data-i="${i}">${esc(k[i].name)}</button>`).join('') + '<button class="tab add" id="addBtn">+ Добавить</button>';
+  const v = $('#view');
+  if (!k.length || !vis.length) { v.innerHTML = '<div class="card empty">В этой группе пока никого. Нажми «+ Добавить» 👆</div>'; return; }
+  const c = k[state.active];
+  const total = c.sessions.reduce((a, s) => a + sum(s), 0);
+  const pres = c.sessions.filter((s) => s.present !== false);
+  const avg = pres.length ? pres.reduce((a, s) => a + sum(s) / CRITERIA.length, 0) / pres.length : 0;
+  let lvl = LEVELS[0], next = null;
+  LEVELS.forEach((l, i) => { if (total >= l[0]) { lvl = l; next = LEVELS[i + 1] || null; } });
+  const prog = next ? Math.round((total - lvl[0]) / (next[0] - lvl[0]) * 100) : 100;
+  const gname = (state.groups.find((g) => g.id === c.gid) || { name: 'Без группы' }).name;
+  v.innerHTML = `
+  <div class="card">
+    <div class="top">
+      <div class="ava">${esc(c.name[0].toUpperCase())}</div>
+      <div style="flex:1"><h2>${esc(c.name)}</h2><div class="lvl">${lvl[1]}</div>
+        ${isP ? `<div class="lvl">${esc(gname)}</div>` : `<select class="sel" id="kg"><option value="">Без группы</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
+      ${isP ? '' : '<button class="btn ghost" id="del">удалить</button>'}
+    </div>
+    <div class="stats">
+      <div class="stat"><b>${total}</b><span>всего ⭐</span></div>
+      <div class="stat"><b>${pres.length}</b><span>тренировок</span></div>
+      <div class="stat"><b>${avg ? avg.toFixed(1) : '–'}</b><span>средняя</span></div>
+    </div>
+    ${next ? `<div style="margin-top:12px;font-size:12px;color:var(--mut)">До «${next[1]}» ещё ${next[0] - total} ⭐</div>
+    <div style="height:8px;background:#f6e3ee;border-radius:9px;margin-top:4px"><div style="height:100%;width:${prog}%;background:linear-gradient(90deg,var(--pink2),var(--pink));border-radius:9px"></div></div>` : '<div style="margin-top:12px;color:var(--pink);font-weight:600">Максимальный уровень! 👑</div>'}
+  </div>
+  ${isP ? '' : `<div class="card">
+    <h3>Оценить тренировку</h3>
+    <input type="date" id="date" value="${todayStr()}">
+    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>✅ Был(а) на тренировке</span><input type="checkbox" id="here" checked style="width:26px;height:26px;accent-color:#e83e8c"></label>
+    <div id="crits">${CRITERIA.map((cr) => `<div class="row"><span>${cr.name}</span>
+      <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">★</button>`).join('')}</div></div>`).join('')}</div>
+    <input type="text" id="note" placeholder="Комментарий (необязательно)" maxlength="120">
+    <button class="btn" id="saveS">Сохранить оценки</button>
+  </div>
+  ${accessCard(c)}`}
+  <div class="card">
+    <h3>История</h3>
+    ${c.sessions.length ? [...c.sessions].reverse().map((s, ri) => {
+      const i = c.sessions.length - 1 - ri;
+      return `<div class="hist"><div class="hh"><b>${fmt(s.date)}</b>${s.present === false ? '<span class="badge end">не был(а)</span>' : starsRO(sum(s) / CRITERIA.length)}</div>
+      <div class="crit">${s.present === false ? '' : CRITERIA.map((cr) => cr.name.split(' ')[0] + ' ' + s.r[cr.id] + '★').join(' · ')}</div>
+      ${s.note ? `<div class="note">💬 ${esc(s.note)}</div>` : ''}
+      ${isP ? '' : `<button class="btn ghost" data-rm="${i}">убрать</button>`}</div>`;
+    }).join('') : '<div class="empty">Пока нет оценок</div>'}
+  </div>`;
+}
+
+function gnTitle(cap) {
+  if (state.group === 'all') return cap ? 'Все дети' : 'все дети';
+  if (state.group === 'none') return cap ? 'Без группы' : 'без группы';
+  return (state.groups.find((g) => g.id === state.group) || { name: '' }).name;
+}
+
+/* ---------- доступ родителя ---------- */
+function accessCard(c) {
+  const p = state.parents.find((x) => x.kidId === c.id);
+  const attrs = 'maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
+  return '<div class="card"><h3>🔑 Доступ родителя</h3>' + (p
+    ? `<div style="font-size:15px">Логин: <b>${esc(p.login)}</b></div>
+       ${fresh[c.id] ? `<div class="cred" style="margin-top:6px">Новый пароль: <b>${esc(fresh[c.id])}</b></div>` : ''}
+       <input type="text" id="pNew" placeholder="Новый пароль (от ${MIN_PW} символов)" ${attrs}>
+       <button class="btn ghost" id="pGenNew" style="margin-top:6px">🎲 придумать пароль</button>
+       <button class="btn sec" id="pPw">Сменить пароль</button><button class="btn red" id="pDel">Удалить доступ</button>`
+    : `<div class="note">Родитель увидит только оценки своего ребёнка. Передай ему логин и пароль сам.</div>
+       <input type="text" id="pLogin" placeholder="Логин" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+       <input type="text" id="pPass" placeholder="Пароль (от ${MIN_PW} символов)" ${attrs}>
+       <button class="btn ghost" id="pGen" style="margin-top:6px">🎲 придумать пароль</button>
+       <button class="btn" id="pAdd">Создать доступ</button>`) + '</div>';
+}
+async function mkParent(c, l, p) {
+  if (!l || p.length < MIN_PW) { toast(`Нужны логин и пароль (от ${MIN_PW} символов)`); return false; }
+  if (!(await flush())) { toast('Данные ещё не сохранены, попробуй позже'); return false; }
+  try {
+    await api('POST', '/api/parents', { kidId: c.id, login: l, password: p });
+    state.parents.push({ kidId: c.id, login: l }); fresh[c.id] = p;
+    render(); toast('Доступ создан. Логин: ' + l + ' · пароль: ' + p, 8000); return true;
+  } catch (e) { toast(e.message, 3500); return false; }
+}
+
+/* ---------- вход ---------- */
+function renderAuth() {
+  if (!ready) { $('#auth').innerHTML = '<div class="card authc" style="text-align:center"><div style="font-size:40px">🎀</div>Загрузка…</div>'; return; }
+  const first = status.setup;
+  const at = 'autocapitalize="none" autocorrect="off" spellcheck="false"';
+  $('#auth').innerHTML = `<form class="card authc" id="authForm"><div style="text-align:center;font-size:40px">🎀</div>
+   <h3 style="text-align:center">${first ? 'Создайте аккаунт тренера' : 'Вход'}</h3>
+   <input type="text" id="aLogin" placeholder="Логин" autocomplete="username" ${at}>
+   <input type="password" id="aPass" placeholder="Пароль" ${at} autocomplete="${first ? 'new-password' : 'current-password'}">
+   ${first ? `<input type="password" id="aPass2" placeholder="Повторите пароль" ${at} autocomplete="new-password">` : ''}
+   ${first && status.needCode ? `<input type="password" id="aCode" placeholder="Код установки (из настроек сервера)" ${at} autocomplete="off">` : ''}
+   <div class="err" id="aErr"></div>
+   <button class="btn" type="submit" style="margin-top:4px">${first ? 'Создать и войти' : 'Войти'}</button>
+   <div class="note" style="margin-top:12px;text-align:center">${first ? 'Тренер создаёт доступ родителям в карточке ребёнка.' : 'Тренер и родители входят здесь по своему логину и паролю.'}</div></form>`;
+}
+const aErr = (t) => { const e = $('#aErr'); if (e) e.textContent = t; };
+$('#auth').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const l = $('#aLogin').value.trim(), p = $('#aPass').value;
+  if (!l || !p) { aErr('Введите логин и пароль'); return; }
+  try {
+    if (status.setup) {
+      if (p !== $('#aPass2').value) { aErr('Пароли не совпадают'); return; }
+      await api('POST', '/api/setup', { login: l, password: p, code: $('#aCode') ? $('#aCode').value : '' });
+      status.setup = false;
+    } else {
+      await api('POST', '/api/login', { login: l, password: p });
+    }
+    await loadState(); state.view = 'kids'; state.group = 'all'; draft = {}; render();
+  } catch (err) { aErr(err.message); }
+});
+
+/* ---------- рейтинг за месяц ---------- */
+function shiftMonth(m, n) { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo - 1 + n, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
+function renderRank(vis) {
+  const kids = vis.map((i) => state.kids[i]), m = state.month, pm = shiftMonth(m, -1);
+  const nowM = todayStr().slice(0, 7);
+  const label = new Date(m + '-01T00:00').toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
+  const ses = (c, mm) => { const o = {}; c.sessions.filter((s) => s.date.slice(0, 7) === mm).forEach((s) => { o[s.date] = s; }); return Object.values(o); };
+  const sesP = (c, mm) => ses(c, mm).filter((s) => s.present !== false);
+  const dates = new Set(); kids.forEach((c) => ses(c, m).forEach((s) => dates.add(s.date)));
+  const total = dates.size, key = state.group + '|' + m;
+  const rows = kids.map((c) => {
+    const ss = sesP(c, m), ps = sesP(c, pm), st = ss.reduce((a, s) => a + sum(s), 0), pst = ps.reduce((a, s) => a + sum(s), 0);
+    return { c, stars: st, n: ss.length, aw: Object.values(state.kom).filter((v) => v === c.id).length, delta: ss.length && ps.length ? st / ss.length - pst / ps.length : null };
+  }).sort((a, b) => b.stars - a.stars || b.n - a.n);
+  const best = (f) => { const r = [...rows].sort((a, b) => f(b) - f(a))[0]; return r && f(r) > 0 ? r : null; };
+  const top = best((r) => r.stars), reg = best((r) => r.n), imp = best((r) => r.delta ?? 0), awd = best((r) => r.aw);
+  const king = kids.find((c) => c.id === state.kom[key]);
+  const card = (t, r, sub) => `<div class="mc"><small>${t}</small><b>${r ? esc(r.c.name) : '–'}</b><i>${r ? sub(r) : '&nbsp;'}</i></div>`;
+  $('#view').innerHTML = `
+  <div class="card"><div class="mo">
+    <button class="mb" data-mo="-1" aria-label="Назад">‹</button>
+    <h2>${label}</h2>
+    <span class="badge ${m < nowM ? 'end' : ''}">${m === nowM ? 'идёт' : m < nowM ? 'завершён' : 'скоро'}</span>
+    <button class="mb" data-mo="1" aria-label="Вперёд">›</button></div>
+   ${rows.length ? `<div class="cards">
+    ${card('⭐ Больше всех звёзд', top, (r) => r.stars + ' ⭐')}
+    ${card('📅 Чаще всех ходит', reg, (r) => r.n + ' из ' + total + ' трен.')}
+    ${card('📈 Самый большой прогресс', imp, (r) => '+' + r.delta.toFixed(1) + ' за трен.')}
+    ${card('🥇 Больше всех наград', awd, (r) => r.aw + ' × 👑')}
+    <div class="mc wide"><small>👑 Ребёнок месяца · ${esc(gnTitle(false))}</small>
+     <b>${king ? esc(king.name) : 'пока не выбран'}</b>
+     <i>${king ? 'Поздравляем! 🎉' : top ? 'По звёздам подходит: ' + esc(top.c.name) : 'Нет оценок за этот месяц'}</i></div></div>` : ''}
+  </div>
+  <div class="card">${rows.length ? `<table class="rk"><tr><th>#</th><th>Имя</th><th>⭐</th><th>Трен.</th><th>🥇</th><th></th></tr>
+   ${rows.map((r, i) => `<tr><td>${i + 1}</td><td><b>${esc(r.c.name)}</b></td><td>${r.stars}</td><td>${r.n}/${total}</td><td>${r.aw}</td>
+    <td><button class="cr ${king && king.id === r.c.id ? 'on' : ''}" data-crown="${esc(r.c.id)}" aria-label="Ребёнок месяца">👑</button></td></tr>`).join('')}</table>` : '<div class="empty">В этой группе пока нет детей</div>'}</div>`;
+}
+
+/* ---------- меню групп ---------- */
+let editG = null;
+function menuOpen(o) { $('#menu').hidden = !o; $('#ov').hidden = !o && $('#kmenu').hidden; if (o) renderMenu(); }
+function renderMenu() {
+  const k = state.kids, cnt = (id) => k.filter((c) => c.gid === id).length, none = k.filter((c) => !c.gid).length;
+  $('#menu').innerHTML = `<h4>👭 Группы</h4>
+   <div class="gi"><button class="gb ${state.group === 'all' ? 'on' : ''}" data-g="all">Все дети <span>${k.length}</span></button></div>
+   ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}">${esc(g.name)} <span>${cnt(g.id)}</span></button><button class="ge" data-ge="${esc(g.id)}" aria-label="Изменить">✏️</button></div>`).join('')}
+   ${none ? `<div class="gi"><button class="gb ${state.group === 'none' ? 'on' : ''}" data-g="none">Без группы <span>${none}</span></button></div>` : ''}
+   <button class="gnew" id="gNew">+ Новая группа</button>`;
+}
+function openG(id) {
+  editG = id; const g = state.groups.find((x) => x.id === id);
+  $('#gTitle').textContent = g ? 'Изменить группу' : 'Новая группа';
+  $('#gInput').value = g ? g.name : ''; $('#gDel').hidden = !g;
+  menuOpen(false); $('#gdlg').showModal();
+}
+/* ---------- облачко доступов ---------- */
+function kOpen(o) { $('#kmenu').hidden = !o; $('#ov').hidden = !o && $('#menu').hidden; if (o) renderKeys(); }
+function renderKeys() {
+  const kids = [...state.kids].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  $('#kmenu').innerHTML = `<h4>🔑 Доступы</h4>
+   <div class="kr"><div class="kn"><b>Тренер</b><div class="cred">${esc(state.session.login)}</div></div></div>`
+  + (kids.length ? kids.map((c) => {
+    const p = state.parents.find((x) => x.kidId === c.id);
+    return `<div class="kr"><div class="kn"><b data-open="${esc(c.id)}">${esc(c.name)}</b>
+      ${!p ? '<div class="cred mut">нет доступа</div>' : `<div class="cred">${esc(p.login)}${fresh[c.id] ? ' · ' + esc(fresh[c.id]) : ''}</div>`}</div>
+      ${p ? (fresh[c.id]
+        ? `<button class="ge" data-copy="${esc(c.id)}" aria-label="Копировать">📋</button>`
+        : `<button class="ge" data-gen="${esc(c.id)}" aria-label="Новый пароль" title="Новый пароль">🎲</button>`) : ''}</div>`;
+  }).join('') : '<div class="cred mut" style="margin-top:8px">Детей пока нет</div>')
+  + '<div class="note" style="margin-top:8px">🎲 создаёт новый пароль и показывает его один раз — старый перестаёт работать.</div>'
+  + '<button class="gnew" id="myPw">Сменить мой пароль</button>';
+}
+
+/* ---------- события ---------- */
+document.addEventListener('click', async (e) => {
+  const t = e.target, id = t.id;
+  const c = state.kids[state.active];
+  const b = t.closest('button');
+  if (t.closest('.tab[data-i]')) { state.active = +t.closest('.tab').dataset.i; draft = {}; render(); return; }
+  if (id === 'addBtn') { $('#newName').value = ''; $('#nLogin').value = ''; $('#nPass').value = ''; $('#dlg').showModal(); return; }
+  if (t.classList.contains('star') && t.dataset.v) {
+    draft[t.parentNode.dataset.c] = +t.dataset.v;
+    t.parentNode.querySelectorAll('.star').forEach((s) => s.classList.toggle('f', +s.dataset.v <= +t.dataset.v)); return;
+  }
+  if (id === 'saveS') {
+    const here = $('#here').checked;
+    if (here && CRITERIA.some((x) => !draft[x.id])) { toast('Поставь звёзды за все пункты'); return; }
+    const date = $('#date').value;
+    if (!date) { toast('Выбери дату'); return; }
+    c.sessions = c.sessions.filter((s) => s.date !== date);
+    c.sessions.push({ date, present: here, r: here ? { ...draft } : {}, note: $('#note').value.trim() });
+    c.sessions.sort((a, z) => a.date.localeCompare(z.date));
+    const n = here ? sum({ r: draft }) : 0; draft = {}; save(); render();
+    toast(here ? 'Сохранено! +' + n + ' ⭐' : 'Отмечено: не был(а)'); return;
+  }
+  if (t.dataset.rm !== undefined) { c.sessions.splice(+t.dataset.rm, 1); save(); render(); return; }
+  if (id === 'del') {
+    if (t.dataset.sure) {
+      state.kids.splice(state.active, 1);
+      state.parents = state.parents.filter((p) => state.kids.some((k) => k.id === p.kidId));
+      state.active = 0; save(); render();
+    } else { t.dataset.sure = 1; t.textContent = 'точно удалить?'; }
+    return;
+  }
+  if (id === 'pGen') { $('#pPass').value = genPw(); return; }
+  if (id === 'pGenNew') { $('#pNew').value = genPw(); return; }
+  if (id === 'pAdd') { await mkParent(c, $('#pLogin').value.trim(), $('#pPass').value.trim()); return; }
+  if (id === 'pDel') {
+    try { await api('DELETE', '/api/parents/' + c.id); state.parents = state.parents.filter((x) => x.kidId !== c.id); delete fresh[c.id]; render(); toast('Доступ удалён'); }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  if (id === 'pPw') {
+    const p = $('#pNew').value.trim();
+    if (p.length < MIN_PW) { toast(`Пароль — минимум ${MIN_PW} символов`); return; }
+    try { await api('PUT', '/api/parents/' + c.id + '/password', { password: p }); fresh[c.id] = p; render(); toast('Пароль изменён: ' + p, 6000); }
+    catch (err) { toast(err.message); }
+    return;
+  }
+  if (!b) return;
+  if (b.dataset.view) { state.view = b.dataset.view; render(); }
+  else if (b.dataset.mo) { state.month = shiftMonth(state.month, +b.dataset.mo); render(); }
+  else if (b.dataset.crown) {
+    const k = state.group + '|' + state.month;
+    if (state.kom[k] === b.dataset.crown) delete state.kom[k]; else { state.kom[k] = b.dataset.crown; toast('👑 Ребёнок месяца выбран!'); }
+    save(); render();
+  }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'here') $('#crits').hidden = !e.target.checked;
+  if (e.target.id === 'kg') { state.kids[state.active].gid = e.target.value || null; save(); render(); toast('Группа изменена'); }
+});
+
+$('#addForm').addEventListener('submit', async () => {
+  const n = $('#newName').value.trim(), l = $('#nLogin').value.trim(), p = $('#nPass').value.trim();
+  if (!n) return;
+  const kid = { id: rid(), name: n, gid: (state.group !== 'all' && state.group !== 'none') ? state.group : null, sessions: [] };
+  state.kids.push(kid); state.active = state.kids.length - 1; draft = {}; save(); render();
+  if (l || p) await mkParent(kid, l, p);
+});
+$('#nGen').onclick = () => { $('#nPass').value = genPw(); };
+$('#addCancel').onclick = () => $('#dlg').close();
+['#dlg', '#gdlg', '#pwDlg', '#outDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
+
+$('#burger').onclick = () => { kOpen(false); menuOpen($('#menu').hidden); };
+$('#keys').onclick = () => { menuOpen(false); kOpen($('#kmenu').hidden); };
+$('#ov').onclick = () => { $('#menu').hidden = true; $('#kmenu').hidden = true; $('#ov').hidden = true; };
+$('#menu').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.g) { state.group = b.dataset.g; menuOpen(false); render(); }
+  else if (b.dataset.ge) openG(b.dataset.ge);
+  else if (b.id === 'gNew') openG(null);
+});
+$('#kmenu').addEventListener('click', async (e) => {
+  const b = e.target.closest('button,[data-open]'); if (!b) return;
+  if (b.dataset.open) {
+    const i = state.kids.findIndex((c) => c.id === b.dataset.open); if (i < 0) return;
+    state.active = i; state.view = 'kids'; state.group = 'all'; kOpen(false); render();
+  } else if (b.dataset.gen) {
+    const p = genPw();
+    try { await api('PUT', '/api/parents/' + b.dataset.gen + '/password', { password: p }); fresh[b.dataset.gen] = p; renderKeys(); }
+    catch (err) { toast(err.message); }
+  } else if (b.dataset.copy) {
+    const k = state.kids.find((c) => c.id === b.dataset.copy), pr = state.parents.find((x) => x.kidId === b.dataset.copy);
+    try { await navigator.clipboard.writeText(k.name + '\nЛогин: ' + pr.login + '\nПароль: ' + fresh[k.id]); toast('Скопировано'); }
+    catch { toast('Не удалось скопировать'); }
+  } else if (b.id === 'myPw') { kOpen(false); $('#oldP').value = ''; $('#newP').value = ''; $('#pwErr').textContent = ''; $('#pwDlg').showModal(); }
+});
+
+$('#gCancel').onclick = () => $('#gdlg').close();
+$('#gForm').addEventListener('submit', (e) => {
+  e.preventDefault(); const n = $('#gInput').value.trim(); if (!n) return;
+  if (editG) state.groups.find((x) => x.id === editG).name = n;
+  else { const id = 'g' + rid().slice(1); state.groups.push({ id, name: n }); state.group = id; }
+  save(); $('#gdlg').close(); render(); toast('Группа сохранена');
+});
+$('#gDel').onclick = () => {
+  if (!$('#gDel').dataset.sure) { $('#gDel').dataset.sure = 1; $('#gDel').textContent = 'Точно удалить? Дети останутся без группы'; return; }
+  state.groups = state.groups.filter((x) => x.id !== editG);
+  state.kids.forEach((c) => { if (c.gid === editG) c.gid = null; });
+  state.group = 'all'; save(); $('#gdlg').close(); render(); toast('Группа удалена');
+};
+$('#gdlg').addEventListener('close', () => { const b = $('#gDel'); delete b.dataset.sure; b.textContent = 'Удалить группу'; });
+
+$('#pwCancel').onclick = () => $('#pwDlg').close();
+$('#pwForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try { await api('PUT', '/api/me/password', { oldPassword: $('#oldP').value, password: $('#newP').value }); $('#pwDlg').close(); toast('Пароль изменён'); }
+  catch (err) { $('#pwErr').textContent = err.message; }
+});
+
+$('#logout').onclick = () => { menuOpen(false); kOpen(false); $('#outDlg').showModal(); };
+$('#outNo').onclick = () => $('#outDlg').close();
+$('#outYes').onclick = async () => {
+  $('#outDlg').close();
+  await flush();
+  try { await api('POST', '/api/logout'); } catch { /* всё равно выходим */ }
+  state.session = null; state.kids = []; state.parents = []; state.groups = []; state.kom = {}; fresh = {}; draft = {};
+  try { status = await api('GET', '/api/status'); } catch { /* оставляем прежний */ }
+  render();
+};
+
+/* обновление данных при возвращении на вкладку */
+document.addEventListener('visibilitychange', async () => {
+  if (!state.session) return;
+  if (document.hidden) { if (dirty) flush(); return; }
+  if (dirty || pushing) return;
+  try { await loadState(); render(); } catch (e) { if (e.status === 401) { state.session = null; render(); } }
+});
+window.addEventListener('online', () => { if (dirty) flush(); });
+
+(async () => {
+  try { status = await api('GET', '/api/status'); } catch { /* офлайн */ }
+  try { await loadState(); } catch { state.session = null; }
+  ready = true; render();
+})();
+render();

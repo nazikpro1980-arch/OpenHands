@@ -1,0 +1,417 @@
+'use strict';
+/**
+ * Звёздочки — сервер (без зависимостей, нужен Node.js >= 22.13).
+ * Данные: SQLite-файл в DATA_DIR. Пароли: scrypt с солью. Сессии: случайный токен в HttpOnly-cookie.
+ */
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { promisify } = require('node:util');
+const { DatabaseSync } = require('node:sqlite');
+
+const scrypt = promisify(crypto.scrypt);
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const SETUP_CODE = process.env.SETUP_CODE || '';
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const PUB = path.join(__dirname, 'public');
+const MAX_BODY = 1_000_000;
+const SESSION_MS = 30 * 24 * 3600 * 1000;
+const MIN_PW = 6;
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const db = new DatabaseSync(path.join(DATA_DIR, 'gym.db'));
+db.exec(`
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY,
+  role TEXT NOT NULL CHECK(role IN ('coach','parent')),
+  login TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  salt TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  kid_id TEXT
+);
+CREATE TABLE IF NOT EXISTS sessions(
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app(
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  rev INTEGER NOT NULL,
+  data TEXT NOT NULL
+);
+INSERT OR IGNORE INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}');
+`);
+
+/* ---------- утилиты ---------- */
+const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const httpErr = (status, message) => Object.assign(new Error(message), { status });
+const bad = (m) => httpErr(400, m);
+const ID = /^[A-Za-z0-9_-]{2,40}$/;
+const LOGIN = /^[\p{L}\p{N}._-]{3,30}$/u;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const CRIT = ['eff', 'toes', 'tech', 'conc'];
+const isStr = (v, max) => typeof v === 'string' && v.length <= max;
+
+async function hashPw(pw, saltHex) {
+  const salt = saltHex ? Buffer.from(saltHex, 'hex') : crypto.randomBytes(16);
+  const h = await scrypt(pw, salt, 64);
+  return { salt: salt.toString('hex'), hash: h.toString('hex') };
+}
+const DUMMY = { salt: '00'.repeat(16), hash: '00'.repeat(64) };
+async function checkPw(user, pw) {
+  const u = user || DUMMY; // одинаковое время ответа для несуществующего логина
+  const h = await scrypt(pw, Buffer.from(u.salt, 'hex'), 64);
+  const ok = crypto.timingSafeEqual(h, Buffer.from(u.hash, 'hex'));
+  return !!user && ok;
+}
+
+function checkLogin(l) {
+  if (typeof l !== 'string' || !LOGIN.test(l.trim())) {
+    throw bad('Логин: 3–30 символов (буквы, цифры, . _ -)');
+  }
+  return l.trim();
+}
+function checkPass(p) {
+  if (typeof p !== 'string' || p.length < MIN_PW || p.length > 100) {
+    throw bad(`Пароль: от ${MIN_PW} символов`);
+  }
+  return p;
+}
+
+/* ---------- ограничение попыток входа ---------- */
+const fails = new Map();
+const blocked = (k, limit) => {
+  const f = fails.get(k);
+  if (!f) return false;
+  if (f.until <= Date.now()) { fails.delete(k); return false; }
+  return f.n >= limit;
+};
+const addFail = (k) => {
+  const f = fails.get(k) || { n: 0, until: 0 };
+  f.n += 1; f.until = Date.now() + 10 * 60 * 1000;
+  fails.set(k, f);
+};
+
+/* ---------- сессии ---------- */
+function parseCookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+const isHttps = (req) => !!req.socket.encrypted || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https');
+function cookie(req, value, maxAge) {
+  return `sid=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`;
+}
+function startSession(userId) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  db.prepare('INSERT INTO sessions(token,user_id,created) VALUES(?,?,?)').run(sha(token), userId, Date.now());
+  return token;
+}
+function currentUser(req) {
+  const t = parseCookies(req).sid;
+  if (!t) return null;
+  const row = db.prepare(
+    'SELECT u.id,u.role,u.login,u.kid_id,s.created FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?'
+  ).get(sha(t));
+  if (!row) return null;
+  if (Date.now() - row.created > SESSION_MS) {
+    db.prepare('DELETE FROM sessions WHERE token=?').run(sha(t));
+    return null;
+  }
+  return row;
+}
+const clientIp = (req) => (TRUST_PROXY && req.headers['x-forwarded-for'])
+  ? String(req.headers['x-forwarded-for']).split(',')[0].trim()
+  : req.socket.remoteAddress || '';
+
+/* ---------- данные приложения ---------- */
+const getApp = () => {
+  const r = db.prepare('SELECT rev,data FROM app WHERE id=1').get();
+  return { rev: r.rev, data: JSON.parse(r.data) };
+};
+const hasCoach = () => !!db.prepare("SELECT 1 FROM users WHERE role='coach'").get();
+
+function cleanState(b) {
+  if (!b || typeof b !== 'object') throw bad('Неверные данные');
+  if (!Array.isArray(b.groups) || b.groups.length > 50) throw bad('Неверные группы');
+  const gids = new Set();
+  const groups = b.groups.map((g) => {
+    if (!g || !ID.test(g.id) || !isStr(g.name, 40) || !g.name.trim() || gids.has(g.id)) throw bad('Неверная группа');
+    gids.add(g.id);
+    return { id: g.id, name: g.name.trim() };
+  });
+  if (!Array.isArray(b.kids) || b.kids.length > 300) throw bad('Неверный список детей');
+  const kids = [];
+  const kidIds = new Set();
+  for (const k of b.kids) {
+    if (!k || !ID.test(k.id) || !isStr(k.name, 40) || !k.name.trim() || kidIds.has(k.id)) throw bad('Неверные данные ребёнка');
+    if (!Array.isArray(k.sessions) || k.sessions.length > 3000) throw bad('Слишком много тренировок');
+    kidIds.add(k.id);
+    const sessions = k.sessions.map((s) => {
+      if (!s || !DATE.test(s.date)) throw bad('Неверная дата');
+      const note = isStr(s.note, 200) ? s.note.trim() : '';
+      if (s.present === false) return { date: s.date, present: false, r: {}, note };
+      const r = {};
+      for (const c of CRIT) {
+        const v = s.r && s.r[c];
+        if (!Number.isInteger(v) || v < 1 || v > 5) throw bad('Оценка должна быть от 1 до 5');
+        r[c] = v;
+      }
+      return { date: s.date, present: true, r, note };
+    });
+    kids.push({ id: k.id, name: k.name.trim(), gid: gids.has(k.gid) ? k.gid : null, sessions });
+  }
+  const kom = {};
+  const entries = Object.entries(b.kom && typeof b.kom === 'object' ? b.kom : {});
+  if (entries.length > 2000) throw bad('Слишком много наград');
+  for (const [key, val] of entries) {
+    if (isStr(key, 80) && kidIds.has(val)) kom[key] = val;
+  }
+  return { kids, groups, kom };
+}
+
+/* ---------- HTTP ---------- */
+function send(res, status, body, headers = {}) {
+  const isObj = body !== null && typeof body === 'object';
+  res.writeHead(status, {
+    'Content-Type': isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(isObj ? JSON.stringify(body) : body);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let n = 0; const chunks = [];
+    req.on('data', (c) => {
+      n += c.length;
+      if (n > MAX_BODY) { reject(httpErr(413, 'Слишком большой запрос')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+      catch { reject(bad('Неверный JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+const needCoach = (u) => {
+  if (!u) throw httpErr(401, 'Нужен вход');
+  if (u.role !== 'coach') throw httpErr(403, 'Только для тренера');
+  return u;
+};
+
+async function login(req, res, body, login, password, role) {
+  const ip = clientIp(req);
+  const k1 = `ip|${ip}`;
+  const k2 = `lg|${ip}|${String(login).toLowerCase()}`;
+  if (blocked(k1, 40) || blocked(k2, 8)) throw httpErr(429, 'Слишком много попыток. Подожди 10 минут.');
+  const user = db.prepare('SELECT * FROM users WHERE login=?').get(String(login));
+  const ok = await checkPw(user, String(password));
+  if (!ok) {
+    addFail(k2);
+    addFail(k1); // общий лимит с одного адреса выше, чтобы не блокировать целую сеть
+    throw httpErr(401, 'Неверный логин или пароль');
+  }
+  fails.delete(k2);
+  const token = startSession(user.id);
+  send(res, 200, { role: user.role }, { 'Set-Cookie': cookie(req, token, SESSION_MS / 1000) });
+}
+
+async function route(req, res, url) {
+  const m = req.method;
+  const p = url.pathname;
+
+  if (p === '/healthz') return send(res, 200, { ok: true });
+
+  if (m !== 'GET' && m !== 'HEAD') {
+    if (!/^application\/json/i.test(req.headers['content-type'] || '')) throw httpErr(415, 'Нужен JSON');
+    const origin = req.headers.origin;
+    if (origin) {
+      let host = '';
+      try { host = new URL(origin).host; } catch { /* пусто */ }
+      if (host !== req.headers.host) throw httpErr(403, 'Запрещено');
+    }
+  }
+
+  if (p === '/api/status' && m === 'GET') {
+    return send(res, 200, { setup: !hasCoach(), needCode: !!SETUP_CODE });
+  }
+
+  if (p === '/api/setup' && m === 'POST') {
+    const b = await readBody(req);
+    if (hasCoach()) throw httpErr(409, 'Тренер уже создан');
+    if (SETUP_CODE) {
+      const a = Buffer.from(sha(String(b.code || '')));
+      const c = Buffer.from(sha(SETUP_CODE));
+      if (!crypto.timingSafeEqual(a, c)) throw httpErr(403, 'Неверный код установки');
+    }
+    const l = checkLogin(b.login);
+    const pw = checkPass(b.password);
+    const { salt, hash } = await hashPw(pw);
+    const r = db.prepare("INSERT INTO users(role,login,salt,hash) VALUES('coach',?,?,?)").run(l, salt, hash);
+    const gid = () => 'g' + crypto.randomBytes(4).toString('hex');
+    db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify({
+      kids: [], groups: [{ id: gid(), name: 'Младшая' }, { id: gid(), name: 'Старшая' }], kom: {},
+    }));
+    const token = startSession(Number(r.lastInsertRowid));
+    return send(res, 200, { role: 'coach' }, { 'Set-Cookie': cookie(req, token, SESSION_MS / 1000) });
+  }
+
+  if (p === '/api/login' && m === 'POST') {
+    const b = await readBody(req);
+    if (typeof b.login !== 'string' || typeof b.password !== 'string') throw bad('Введите логин и пароль');
+    return login(req, res, b, b.login.trim(), b.password);
+  }
+
+  if (p === '/api/logout' && m === 'POST') {
+    const t = parseCookies(req).sid;
+    if (t) db.prepare('DELETE FROM sessions WHERE token=?').run(sha(t));
+    return send(res, 200, { ok: true }, { 'Set-Cookie': cookie(req, '', 0) });
+  }
+
+  if (p === '/api/state' && m === 'GET') {
+    const u = currentUser(req);
+    if (!u) throw httpErr(401, 'Нужен вход');
+    const { rev, data } = getApp();
+    if (u.role === 'coach') {
+      const parents = db.prepare("SELECT kid_id AS kidId, login FROM users WHERE role='parent'").all()
+        .map((r) => ({ kidId: r.kidId, login: r.login }));
+      return send(res, 200, { role: 'coach', login: u.login, rev, ...data, parents });
+    }
+    const kid = data.kids.find((k) => k.id === u.kid_id);
+    if (!kid) throw httpErr(404, 'Ребёнок не найден');
+    const group = data.groups.find((g) => g.id === kid.gid) || null;
+    return send(res, 200, { role: 'parent', kid, group });
+  }
+
+  if (p === '/api/state' && m === 'PUT') {
+    needCoach(currentUser(req));
+    const b = await readBody(req);
+    const clean = cleanState(b);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const cur = getApp();
+      if (b.rev !== cur.rev) {
+        db.exec('ROLLBACK');
+        return send(res, 409, { error: 'conflict', rev: cur.rev });
+      }
+      db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify(clean));
+      const ids = clean.kids.map((k) => k.id);
+      const parents = db.prepare("SELECT id,kid_id FROM users WHERE role='parent'").all();
+      for (const pr of parents) {
+        if (!ids.includes(pr.kid_id)) db.prepare('DELETE FROM users WHERE id=?').run(pr.id);
+      }
+      db.exec('COMMIT');
+      return send(res, 200, { rev: cur.rev + 1 });
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch { /* уже закрыто */ }
+      throw e;
+    }
+  }
+
+  if (p === '/api/parents' && m === 'POST') {
+    needCoach(currentUser(req));
+    const b = await readBody(req);
+    const l = checkLogin(b.login);
+    const pw = checkPass(b.password);
+    if (!isStr(b.kidId, 40) || !getApp().data.kids.some((k) => k.id === b.kidId)) throw bad('Ребёнок не найден');
+    if (db.prepare("SELECT 1 FROM users WHERE role='parent' AND kid_id=?").get(b.kidId)) throw httpErr(409, 'Доступ для этого ребёнка уже есть');
+    if (db.prepare('SELECT 1 FROM users WHERE login=?').get(l)) throw httpErr(409, 'Такой логин уже занят');
+    const { salt, hash } = await hashPw(pw);
+    db.prepare("INSERT INTO users(role,login,salt,hash,kid_id) VALUES('parent',?,?,?,?)").run(l, salt, hash, b.kidId);
+    return send(res, 200, { ok: true });
+  }
+
+  const pm = p.match(/^\/api\/parents\/([A-Za-z0-9_-]{2,40})(\/password)?$/);
+  if (pm) {
+    needCoach(currentUser(req));
+    const row = db.prepare("SELECT id FROM users WHERE role='parent' AND kid_id=?").get(pm[1]);
+    if (!row) throw httpErr(404, 'Доступ не найден');
+    if (m === 'DELETE' && !pm[2]) {
+      db.prepare('DELETE FROM users WHERE id=?').run(row.id);
+      return send(res, 200, { ok: true });
+    }
+    if (m === 'PUT' && pm[2]) {
+      const b = await readBody(req);
+      const { salt, hash } = await hashPw(checkPass(b.password));
+      db.prepare('UPDATE users SET salt=?,hash=? WHERE id=?').run(salt, hash, row.id);
+      db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id); // старые входы закрываем
+      return send(res, 200, { ok: true });
+    }
+  }
+
+  if (p === '/api/me/password' && m === 'PUT') {
+    const u = needCoach(currentUser(req));
+    const b = await readBody(req);
+    const full = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
+    if (!(await checkPw(full, String(b.oldPassword || '')))) throw httpErr(403, 'Старый пароль неверный');
+    const { salt, hash } = await hashPw(checkPass(b.password));
+    db.prepare('UPDATE users SET salt=?,hash=? WHERE id=?').run(salt, hash, u.id);
+    return send(res, 200, { ok: true });
+  }
+
+  if (p.startsWith('/api/')) throw httpErr(404, 'Не найдено');
+  return serveStatic(req, res, p);
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
+};
+const SEC = {
+  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+};
+function serveStatic(req, res, p) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') throw httpErr(405, 'Метод не поддерживается');
+  let rel;
+  try { rel = decodeURIComponent(p); } catch { throw bad('Неверный путь'); }
+  if (rel === '/') rel = '/index.html';
+  const file = path.normalize(path.join(PUB, rel));
+  if (!file.startsWith(PUB + path.sep)) throw httpErr(404, 'Не найдено');
+  let st;
+  try { st = fs.statSync(file); } catch { throw httpErr(404, 'Не найдено'); }
+  if (!st.isFile()) throw httpErr(404, 'Не найдено');
+  const type = MIME[path.extname(file)];
+  if (!type) throw httpErr(404, 'Не найдено');
+  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-cache', ...SEC });
+  if (req.method === 'HEAD') return res.end();
+  fs.createReadStream(file).pipe(res);
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://x');
+    await route(req, res, url);
+  } catch (e) {
+    const status = e.status || 500;
+    if (status === 500) console.error(e);
+    if (!res.headersSent) send(res, status, { error: status === 500 ? 'Ошибка сервера' : e.message });
+    else res.end();
+  }
+});
+
+// уборка: старые сессии и записи о неудачных входах
+function cleanup() {
+  db.prepare('DELETE FROM sessions WHERE created<?').run(Date.now() - SESSION_MS);
+  for (const [k, f] of fails) if (f.until <= Date.now()) fails.delete(k);
+}
+cleanup();
+setInterval(cleanup, 3600 * 1000).unref();
+
+if (require.main === module) {
+  server.listen(PORT, HOST, () => console.log(`Звёздочки: http://localhost:${PORT}  (данные: ${DATA_DIR})`));
+}
+module.exports = { server, db };
