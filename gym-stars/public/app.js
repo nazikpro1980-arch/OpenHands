@@ -205,6 +205,18 @@ function render() {
   const prog = next ? Math.round((total - lvl[0]) / (next[0] - lvl[0]) * 100) : 100;
   const gname = (state.groups.find((g) => g.id === c.gid) || { name: T('Без группы') }).name;
   v.innerHTML = `
+  ${isP ? '' : `<div class="card">
+    <h3>${T('Оценить тренировку')} · ${esc(c.name)}</h3>
+    <input type="date" id="date" value="${draftDate}">
+    ${rated ? `<div class="done">${draftDate === todayStr() ? T('✅ Сегодня уже оценён(а) — можно изменить') : T('✅ На {d} уже оценён(а) — можно изменить', { d: fmt(draftDate) })}</div>` : ''}
+    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>${T('✅ Был(а) на тренировке')}</span><input type="checkbox" id="here" ${draftHere ? 'checked' : ''} style="width:26px;height:26px;accent-color:#e83e8c"></label>
+    <div id="crits" ${draftHere ? '' : 'hidden'}>${CRITERIA.map((cr) => `<div class="row"><span>${T(cr.name)}</span>
+      <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">★</button>`).join('')}</div></div>`).join('')}</div>
+    <div class="row" style="border:0;padding-bottom:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto">${T('📷 Добавить фото')}</button><span class="up" id="upl"></span></div>
+    <div class="thumbs" id="dph">${draftThumbs()}</div>
+    <input type="text" id="note" placeholder="${T('Комментарий (необязательно)')}" maxlength="120" value="${esc(draftNote)}">
+    <button class="btn" id="saveS">${T(rated ? 'Обновить оценки' : 'Сохранить оценки')}</button>
+  </div>`}
   <div class="card">
     <div class="top">
       ${avatarHtml(c, isP)}
@@ -221,19 +233,7 @@ function render() {
     <div style="height:8px;background:#f6e3ee;border-radius:9px;margin-top:4px"><div style="height:100%;width:${prog}%;background:linear-gradient(90deg,var(--pink2),var(--pink));border-radius:9px"></div></div>` : `<div style="margin-top:12px;color:var(--pink);font-weight:600">${T('Максимальный уровень! 👑')}</div>`}
   </div>
   ${infoCard(c, isP)}
-  ${isP ? '' : `<div class="card">
-    <h3>${T('Оценить тренировку')}</h3>
-    <input type="date" id="date" value="${draftDate}">
-    ${rated ? `<div class="done">${draftDate === todayStr() ? T('✅ Сегодня уже оценён(а) — можно изменить') : T('✅ На {d} уже оценён(а) — можно изменить', { d: fmt(draftDate) })}</div>` : ''}
-    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>${T('✅ Был(а) на тренировке')}</span><input type="checkbox" id="here" ${draftHere ? 'checked' : ''} style="width:26px;height:26px;accent-color:#e83e8c"></label>
-    <div id="crits" ${draftHere ? '' : 'hidden'}>${CRITERIA.map((cr) => `<div class="row"><span>${T(cr.name)}</span>
-      <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">★</button>`).join('')}</div></div>`).join('')}</div>
-    <div class="row" style="border:0;padding-bottom:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto">${T('📷 Добавить фото')}</button><span class="up" id="upl"></span></div>
-    <div class="thumbs" id="dph">${draftThumbs()}</div>
-    <input type="text" id="note" placeholder="${T('Комментарий (необязательно)')}" maxlength="120" value="${esc(draftNote)}">
-    <button class="btn" id="saveS">${T(rated ? 'Обновить оценки' : 'Сохранить оценки')}</button>
-  </div>
-  ${accessCard(c)}`}
+  ${isP ? '' : accessCard(c)}
   <div class="card">
     <h3>${T('История')}</h3>
     ${c.sessions.length ? [...c.sessions].reverse().map((s, ri) => {
@@ -407,7 +407,7 @@ function openG(id) {
 function coachesHtml() {
   const at = 'maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
   const others = state.coaches.filter((c) => !c.admin);
-  return `<h5>${T('Тренеры')}</h5>`
+  return `<h5>${T('👩‍🏫 Тренеры')}</h5>`
     + others.map((c) => `<div class="kr"><div class="kn"><b>${esc(c.login)}</b>${freshC[c.login] ? `<div class="cred">${esc(freshC[c.login])}</div>` : ''}</div>
       ${freshC[c.login] ? `<button class="ge" data-ccopy="${esc(c.login)}" aria-label="${T('Копировать')}">📋</button>` : `<button class="ge" data-cgen="${esc(c.login)}" aria-label="${T('Новый пароль')}" title="${T('Новый пароль')}">🎲</button>`}
       <button class="ge" data-cdel="${esc(c.login)}" aria-label="${T('Удалить')}">${coachSure === c.login ? '❓' : '🗑'}</button></div>`).join('')
@@ -425,6 +425,7 @@ function renderKeys() {
   $('#kmenu').innerHTML = `<h4>${T('🔑 Доступы')}</h4>
    <div class="kr"><div class="kn"><b>${T(state.session.admin ? 'Главный тренер' : 'Тренер')}</b><div class="cred">${esc(state.session.login)}</div></div></div>`
   + (state.session.admin ? coachesHtml() : '')
+  + `<h5>${T('👪 Родители')}</h5>`
   + (kids.length ? kids.map((c) => {
     const p = state.parents.find((x) => x.kidId === c.id);
     return `<div class="kr"><div class="kn"><b data-open="${esc(c.id)}">${esc(c.name)}</b>
@@ -660,7 +661,7 @@ function updateBadges() {
   const coach = !!state.session && state.session.role === 'coach';
   const msgs = state.session ? (chat.sum.unread || 0) : 0, rem = coach ? activeUnseen().length : 0;
   setBadge($('#chatN'), msgs); setBadge($('#bellN'), rem);
-  document.title = (msgs + rem ? `(${msgs + rem}) ` : '') + T('Звёздочки — художественная гимнастика');
+  document.title = (msgs + rem ? `(${msgs + rem}) ` : '') + T('RSG Star System — художественная гимнастика');
 }
 function bOpen(o) {
   $('#bmenu').hidden = !o; ovSync();

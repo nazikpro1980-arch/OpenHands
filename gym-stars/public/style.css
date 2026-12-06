@@ -110,14 +110,13 @@ dialog::backdrop{background:#0006}
 
 @media(max-width:520px){
   main{padding:12px 10px}
-  header{padding:14px 104px}
-  header h1{font-size:17px}
+  header{padding:14px 138px 14px 94px}
+  header h1{font-size:16px;white-space:nowrap}
   header p{font-size:13px}
   .hb{top:10px;gap:6px}
   .hb.l{left:8px}.hb.r{right:8px}
   .burger{width:38px;height:38px;min-height:38px;font-size:19px}
   .hl{display:none}
-  header{padding:14px 104px}
   .star{font-size:27px}
   .tabs{width:98px}
   .tab{padding:9px 10px;font-size:14px}
@@ -220,3 +219,5 @@ dialog::backdrop{background:#0006}
 
 .done{background:#e8f8ee;color:#15803d;border-radius:12px;padding:8px 12px;margin:8px 0 2px;font-size:14px;font-weight:600}
 .tab .ok{color:#16a34a;font-weight:700}.tab.on .ok{color:#fff}
+
+.cloud h5{font-size:13px;color:var(--ink);text-transform:none;letter-spacing:0;margin:14px 0 4px;padding-top:10px;border-top:2px solid var(--line)}

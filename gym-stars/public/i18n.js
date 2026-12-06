@@ -3,8 +3,8 @@
 const LANGS = { ru: { name: 'RU', loc: 'ru-RU' }, en: { name: 'EN', loc: 'en-GB' }, de: { name: 'DE', loc: 'de-DE' } };
 const DICT = [
   // критерии и уровни
-  ['Старание', 'Effort', 'Einsatz'],
-  ['Натянутые носки', 'Pointed toes', 'Gestreckte Fußspitzen'],
+  ['Старание', 'Effort', 'Fleiß'],
+  ['Натянутые носки', 'Pointed toes', 'Gestreckte Füße'],
   ['Техника', 'Technique', 'Technik'],
   ['Концентрация', 'Focus', 'Konzentration'],
   ['Новичок 🌱', 'Beginner 🌱', 'Anfängerin 🌱'],
@@ -179,10 +179,10 @@ const DICT = [
   ['Доступы', 'Access', 'Zugänge'],
   ['Выйти', 'Log out', 'Abmelden'],
   ['Закрыть', 'Close', 'Schließen'],
-  ['🎀 Звёздочки', '🎀 Little Stars', '🎀 Sternchen'],
+  ['🎀 RSG Star System', '🎀 RSG Star System', '🎀 RSG Star System'],
   ['за тренировку', 'for every training', 'fürs Training'],
   ['Художественная гимнастика', 'Rhythmic gymnastics', 'Rhythmische Sportgymnastik'],
-  ['Звёздочки — художественная гимнастика', 'Little Stars — rhythmic gymnastics', 'Sternchen — Rhythmische Sportgymnastik'],
+  ['RSG Star System — художественная гимнастика', 'RSG Star System — rhythmic gymnastics', 'RSG Star System — Rhythmische Sportgymnastik'],
   ['Новая гимнастка', 'New gymnast', 'Neue Turnerin'],
   ['Имя ребёнка', 'Child’s name', 'Name des Kindes'],
   ['🔑 Доступ для родителя (можно создать позже)', '🔑 Parent access (can be created later)', '🔑 Elternzugang (kann später erstellt werden)'],
@@ -208,6 +208,8 @@ const DICT = [
   // ответы сервера
   ['Главный тренер', 'Head coach', 'Haupttrainer'],
   ['Тренеры', 'Coaches', 'Trainer'],
+  ['👩‍🏫 Тренеры', '👩‍🏫 Coaches', '👩‍🏫 Trainer'],
+  ['👪 Родители', '👪 Parents', '👪 Eltern'],
   ['Логин тренера', 'Coach login', 'Login des Trainers'],
   ['+ Добавить тренера', '+ Add coach', '+ Trainer hinzufügen'],
   ['Удалить', 'Delete', 'Löschen'],
