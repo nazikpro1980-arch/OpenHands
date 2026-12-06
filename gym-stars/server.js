@@ -78,6 +78,8 @@ const ID = /^[A-Za-z0-9_-]{2,40}$/;
 const LOGIN = /^[\p{L}\p{N}._-]{3,30}$/u;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const CRIT = ['eff', 'toes', 'tech', 'conc'];
+// наклейки, которые тренер вешает вручную; порядок задаёт фронтенд
+const STICKERS = ['bow', 'flower', 'heart', 'cup', 'gold', 'shoes', 'fly', 'rainbow', 'cake', 'rocket', 'help', 'bulb'];
 const PID = /^[a-f0-9]{32}$/;
 const isStr = (v, max) => typeof v === 'string' && v.length <= max;
 
@@ -240,6 +242,8 @@ function cleanState(b) {
       id: k.id, name: k.name.trim(), gid: gids.has(k.gid) ? k.gid : null,
       birth: cleanBirth(k.birth), parent: cleanText(k.parent, 60, 'Имя родителя'), phone: cleanPhone(k.phone),
       avatar: photoOk(k.avatar, k.id) ? k.avatar : null, sessions,
+      stickers: Array.isArray(k.stickers)
+        ? [...new Set(k.stickers.filter((s) => STICKERS.includes(s)))].slice(0, STICKERS.length) : [],
     });
   }
   const kom = {};
@@ -371,7 +375,9 @@ async function route(req, res, url) {
     const kid = data.kids.find((k) => k.id === u.kid_id);
     if (!kid) throw httpErr(404, 'Ребёнок не найден');
     const group = data.groups.find((g) => g.id === kid.gid) || null;
-    return send(res, 200, { role: 'parent', kid, group });
+    // сколько раз ребёнка выбирали гимнасткой месяца — нужно для награды
+    const koms = Object.values(data.kom || {}).filter((v) => v === kid.id).length;
+    return send(res, 200, { role: 'parent', kid: { ...kid, koms }, group });
   }
 
   if (p === '/api/state' && m === 'PUT') {

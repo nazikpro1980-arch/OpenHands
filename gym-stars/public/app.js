@@ -1,11 +1,43 @@
 'use strict';
 const CRITERIA = [
-  { id: 'eff', name: 'Старание' },
-  { id: 'toes', name: 'Натянутые носки' },
-  { id: 'tech', name: 'Техника' },
-  { id: 'conc', name: 'Концентрация' },
+  { id: 'eff', e: '💪', name: 'Старание' },
+  { id: 'toes', e: '🩰', name: 'Натянутые носки' },
+  { id: 'tech', e: '🤸', name: 'Техника' },
+  { id: 'conc', e: '👀', name: 'Концентрация' },
 ];
 const LEVELS = [[0, 'Новичок'], [20, 'Грация'], [60, 'Звёздочка'], [120, 'Мастер'], [250, 'Чемпионка']];
+
+/* награды начисляются сами по данным ребёнка */
+const AWARDS = [
+  { id: 'a10', e: '🌟', n: 'Первые 10 звёзд', f: (s) => s.total >= 10 },
+  { id: 'a50', e: '💫', n: '50 звёзд', f: (s) => s.total >= 50 },
+  { id: 'a100', e: '✨', n: '100 звёзд', f: (s) => s.total >= 100 },
+  { id: 'a250', e: '🌈', n: '250 звёзд', f: (s) => s.total >= 250 },
+  { id: 'tr10', e: '📅', n: '10 тренировок', f: (s) => s.pres >= 10 },
+  { id: 'tr30', e: '🗓️', n: '30 тренировок', f: (s) => s.pres >= 30 },
+  { id: 'row5', e: '🔥', n: '5 тренировок подряд', f: (s) => s.row >= 5 },
+  { id: 'perf', e: '🏆', n: 'Идеальная тренировка', f: (s) => s.perf >= 1 },
+  { id: 'perf5', e: '💎', n: '5 идеальных тренировок', f: (s) => s.perf >= 5 },
+  { id: 'toes', e: '🩰', n: 'Носочки балерины', f: (s) => s.toes >= 10 },
+  { id: 'queen', e: '👑', n: 'Гимнастка месяца', f: (s) => s.koms >= 1 },
+  { id: 'year', e: '🎂', n: 'Год в зале', f: (s) => s.days >= 365 },
+];
+
+/* наклейки вешает тренер вручную; id должны совпадать со списком в server.js */
+const STICKERS = [
+  { id: 'bow', e: '🎀', n: 'Красивая причёска' },
+  { id: 'flower', e: '🌸', n: 'Молодец' },
+  { id: 'heart', e: '💖', n: 'Очень старалась' },
+  { id: 'cup', e: '🏆', n: 'Победа на турнире' },
+  { id: 'gold', e: '🥇', n: 'Первое место' },
+  { id: 'shoes', e: '🎯', n: 'Чистая техника' },
+  { id: 'fly', e: '🦋', n: 'Лёгкость' },
+  { id: 'rainbow', e: '🌞', n: 'Хорошее настроение' },
+  { id: 'cake', e: '🧁', n: 'С днём рождения' },
+  { id: 'rocket', e: '🚀', n: 'Большой прогресс' },
+  { id: 'help', e: '🤝', n: 'Помогала подругам' },
+  { id: 'bulb', e: '💡', n: 'Быстро учится' },
+];
 const MIN_PW = 6;
 
 const $ = (s) => document.querySelector(s);
@@ -17,6 +49,41 @@ const byName = (a, b) => a.localeCompare(b, LOC());
 const pad = (n) => String(n).padStart(2, '0');
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const emptyBox = (txt) => `<div class="empty">${gym('leap')}<p>${txt}</p></div>`;
+/* сводка по ребёнку для наград */
+function kidStats(c) {
+  const ss = [...c.sessions].sort((a, b) => a.date.localeCompare(b.date));
+  let row = 0, best = 0, perf = 0, toes = 0, pres = 0;
+  for (const s of ss) {
+    if (s.present === false) { row = 0; continue; }
+    pres++; row++; if (row > best) best = row;
+    if (CRITERIA.every((x) => s.r[x.id] === 5)) perf++;
+    if (s.r.toes === 5) toes++;
+  }
+  const days = ss.length ? Math.floor((Date.now() - new Date(ss[0].date + 'T00:00')) / 864e5) : 0;
+  const koms = typeof c.koms === 'number' ? c.koms : Object.values(state.kom || {}).filter((v) => v === c.id).length;
+  return { total: ss.reduce((a, s) => a + sum(s), 0), pres, row: best, perf, toes, days, koms };
+}
+function awardsCard(c, isP) {
+  const st = kidStats(c);
+  const got = new Set(c.stickers || []);
+  const mine = STICKERS.filter((s) => got.has(s.id));
+  const slots = mine.map((s) => `<div class="bd"><i>${s.e}</i><p>${T(s.n)}</p></div>`).join('');
+  return `<div class="card">
+    <h3>${ic('star', 'hi fl')}${T('Награды')}</h3>
+    <div class="bdl">${AWARDS.map((a) => `<div class="bd ${a.f(st) ? '' : 'off'}"><i>${a.e}</i><p>${T(a.n)}</p></div>`).join('')}</div>
+    <div class="bdh">${T('Наклейки от тренера')}</div>
+    ${isP && !mine.length ? `<div class="nost">${T('Пока ни одной — их ставит тренер.')}</div>`
+    : `<div class="bdl">${slots}${isP ? '' : `<button class="bd add" id="stkAdd" type="button"><i>+</i><p>${T('Поставить')}</p></button>`}</div>`}
+  </div>`;
+}
+function renderStickers() {
+  const c = state.kids[state.active];
+  if (!c) return;
+  const got = new Set(c.stickers || []);
+  $('#stkTitle').textContent = T('Наклейки · {n}', { n: c.name });
+  $('#stkList').innerHTML = STICKERS.map((s) =>
+    `<button class="bd ${got.has(s.id) ? '' : 'off'}" type="button" data-stk="${s.id}"><i>${s.e}</i><p>${T(s.n)}</p></button>`).join('');
+}
 const starsRO = (n) => '<div class="stars small">' + [1, 2, 3, 4, 5].map((i) => `<span class="star ${i <= Math.round(n) ? 'f' : ''}">${ic('star')}</span>`).join('') + '</div>';
 function rid() {
   const a = new Uint8Array(8); crypto.getRandomValues(a);
@@ -227,8 +294,8 @@ function render() {
     <h3>${ic('star', 'hi fl')}${T('Оценить тренировку')} · ${esc(c.name)}</h3>
     <input type="date" id="date" value="${draftDate}">
     ${rated ? `<div class="done">${draftDate === todayStr() ? T('Сегодня уже оценена, можно изменить') : T('На {d} уже оценена, можно изменить', { d: fmt(draftDate) })}</div>` : ''}
-    <label class="row" style="cursor:pointer;flex-wrap:nowrap"><span>${T('Была на тренировке')}</span><input type="checkbox" class="sw" id="here" ${draftHere ? 'checked' : ''}></label>
-    <div id="crits" ${draftHere ? '' : 'hidden'}>${CRITERIA.map((cr) => `<div class="row"><span>${T(cr.name)}</span>
+    <label class="row here" style="cursor:pointer;flex-wrap:nowrap"><span>✅ ${T('Была на тренировке')}</span><input type="checkbox" class="sw" id="here" ${draftHere ? 'checked' : ''}></label>
+    <div id="crits" ${draftHere ? '' : 'hidden'}>${CRITERIA.map((cr) => `<div class="row"><span><em class="cem">${cr.e}</em>${T(cr.name)}</span>
       <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">${ic('star')}</button>`).join('')}</div></div>`).join('')}</div>
     <div class="row" style="border:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto;padding:11px 16px">${T('Добавить фото')}</button><span class="up" id="upl"></span></div>
     <div class="thumbs" id="dph">${draftThumbs()}</div>
@@ -238,7 +305,7 @@ function render() {
   <div class="card">
     <div class="top">
       ${avatarHtml(c, isP)}
-      <div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="lvl">${T(lvl[1])}</div>
+      <div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="lvl main">🌱 ${T(lvl[1])}</div>
         ${isP ? `<div class="lvl">${esc(gname)}</div>${trainers(state.groups.find((g) => g.id === c.gid)) ? `<div class="lvl">${esc(T('Тренеры: {c}', { c: trainers(state.groups.find((g) => g.id === c.gid)) }))}</div>` : ''}` : `<select class="sel" id="kg"><option value="">${T('Без группы')}</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
       ${isP ? '' : `<button class="btn ghost" id="del">${T('удалить')}</button>`}
     </div>
@@ -250,6 +317,7 @@ function render() {
     ${next ? `<div class="prog"><div class="pl">${T('До уровня «{l}» ещё {s}', { l: T(next[1]), s: starsText(next[0] - total) })}</div>
       <div class="pb"><i style="width:${prog}%"></i></div></div>` : `<div class="prog"><div class="pl" style="color:var(--accent)">${T('Максимальный уровень')}</div></div>`}
   </div>
+  ${awardsCard(c, isP)}
   ${infoCard(c, isP)}
   ${isP ? '' : accessCard(c)}
   <div class="card">
@@ -492,6 +560,15 @@ document.addEventListener('click', async (e) => {
     } else { t.dataset.sure = 1; t.textContent = T('точно удалить?'); }
     return;
   }
+  if (id === 'stkAdd') { renderStickers(); $('#stkDlg').showModal(); return; }
+  if (b && b.dataset.stk) {
+    const set = new Set(c.stickers || []);
+    if (set.has(b.dataset.stk)) set.delete(b.dataset.stk);
+    else if (set.size >= STICKERS.length) { toast(T('Больше наклеек не поместится')); return; }
+    else { set.add(b.dataset.stk); toast(T('Наклейка поставлена')); }
+    c.stickers = STICKERS.filter((s) => set.has(s.id)).map((s) => s.id);
+    save(); renderStickers(); render(); return;
+  }
   if (id === 'avBtn') { $('#fAvatar').click(); return; }
   if (id === 'avRm') { c.avatar = null; save(); render(); toast(T('Фото профиля убрано')); return; }
   if (id === 'phBtn') { $('#fPhotos').click(); return; }
@@ -574,7 +651,7 @@ $('#addForm').addEventListener('submit', async () => {
 $('#nGen').onclick = () => { $('#nPass').value = genPw(); };
 $('#addCancel').onclick = () => $('#dlg').close();
 $('#imgClose').onclick = () => $('#imgDlg').close();
-['#dlg', '#gdlg', '#pwDlg', '#outDlg', '#imgDlg', '#chatDlg', '#legalDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
+['#dlg', '#gdlg', '#stkDlg', '#pwDlg', '#outDlg', '#imgDlg', '#chatDlg', '#legalDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
 
 $('#burger').onclick = () => { kOpen(false); bOpen(false); menuOpen($('#menu').hidden); };
 $('#keys').onclick = () => { menuOpen(false); bOpen(false); kOpen($('#kmenu').hidden); };
