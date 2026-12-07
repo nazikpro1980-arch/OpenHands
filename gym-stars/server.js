@@ -304,6 +304,12 @@ async function login(req, res, body, login, password, role) {
     throw httpErr(401, 'Неверный логин или пароль');
   }
   fails.delete(k2);
+  // вход разделён на страницы тренера и родителя: подсказываем, если человек не на своей
+  if (role && user.role !== role) {
+    throw httpErr(403, user.role === 'coach'
+      ? 'Это аккаунт тренера — войди через «Я тренер»'
+      : 'Это аккаунт родителя — войди на странице для родителей');
+  }
   const token = startSession(user.id);
   send(res, 200, { role: user.role }, { 'Set-Cookie': cookie(req, token, SESSION_MS / 1000) });
 }
@@ -351,7 +357,8 @@ async function route(req, res, url) {
   if (p === '/api/login' && m === 'POST') {
     const b = await readBody(req);
     if (typeof b.login !== 'string' || typeof b.password !== 'string') throw bad('Введите логин и пароль');
-    return login(req, res, b, b.login.trim(), b.password);
+    const role = b.role === 'coach' || b.role === 'parent' ? b.role : '';
+    return login(req, res, b, b.login.trim(), b.password, role);
   }
 
   if (p === '/api/logout' && m === 'POST') {

@@ -100,8 +100,14 @@ test('родитель: создание доступа, вход и изоля�
   assert.equal((await coach('POST', '/api/parents', { kidId: 'kid2', login: 'MAMA', password: 'other-pass' })).status, 409); // логин занят
   assert.equal((await coach('POST', '/api/parents', { kidId: 'nope', login: 'papa', password: 'papa-pass' })).status, 400);
 
+  // вход разделён на две страницы: роль из формы должна совпасть с ролью аккаунта
+  const wrongPage = client();
+  assert.equal((await wrongPage('POST', '/api/login', { login: 'mama', password: 'mama-pass', role: 'coach' })).status, 403);
+  assert.equal((await wrongPage('GET', '/api/state')).status, 401); // сессия не выдана
+  assert.equal((await wrongPage('POST', '/api/login', { login: 'coach', password: 'secret1', role: 'parent' })).status, 403);
+
   const parent = client();
-  assert.equal((await parent('POST', '/api/login', { login: 'mama', password: 'mama-pass' })).status, 200);
+  assert.equal((await parent('POST', '/api/login', { login: 'mama', password: 'mama-pass', role: 'parent' })).status, 200);
   const st = await parent('GET', '/api/state');
   assert.equal(st.body.role, 'parent');
   assert.equal(st.body.kid.name, 'Маша');

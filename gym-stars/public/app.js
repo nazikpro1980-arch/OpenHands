@@ -422,6 +422,8 @@ async function mkParent(c, l, p) {
 }
 
 /* ---------- вход ---------- */
+// какая страница входа открыта: родительская по умолчанию, тренерская — по кнопке
+let authRole = 'parent';
 function renderAuth() {
   if (!ready) {
     $('#auth').innerHTML = `<div class="authc"><div class="mark">RSG Star System</div><div class="sub">${T('Художественная гимнастика')}</div>
@@ -429,21 +431,28 @@ function renderAuth() {
     return;
   }
   const first = status.setup;
+  const coachPage = authRole === 'coach';
   const at = 'autocapitalize="none" autocorrect="off" spellcheck="false"';
   $('#auth').innerHTML = `<span class="deco al">${gym('ribbon')}</span><span class="deco ar">${gym('balance')}</span>
    <form class="authc" id="authForm"><div class="mark">RSG Star System</div><div class="sub">${T('Художественная гимнастика')}</div>
-   <h3>${T(first ? 'Создайте аккаунт тренера' : 'Вход')}</h3>
+   <h3>${T(first ? 'Создайте аккаунт тренера' : coachPage ? 'Вход для тренера' : 'Вход для родителей')}</h3>
    <input type="text" id="aLogin" placeholder="${T('Логин')}" autocomplete="username" ${at}>
    <input type="password" id="aPass" placeholder="${T('Пароль')}" ${at} autocomplete="${first ? 'new-password' : 'current-password'}">
    ${first ? `<input type="password" id="aPass2" placeholder="${T('Повторите пароль')}" ${at} autocomplete="new-password">` : ''}
    ${first && status.needCode ? `<input type="password" id="aCode" placeholder="${T('Код установки (из настроек сервера)')}" ${at} autocomplete="off">` : ''}
    <div class="err" id="aErr"></div>
    <button class="btn" type="submit">${T(first ? 'Создать и войти' : 'Войти')}</button>
-   <div class="note" style="margin-top:14px;text-align:center">${T(first ? 'Тренер создаёт доступ родителям в карточке ребёнка.' : 'Тренер и родители входят здесь по своему логину и паролю.')}</div>
+   <div class="note" style="margin-top:14px;text-align:center">${T(first ? 'Тренер создаёт доступ родителям в карточке ребёнка.'
+     : coachPage ? 'Тренер входит по своему логину и паролю.' : 'Логин и пароль выдаёт тренер.')}</div>
+   ${first ? '' : `<div class="aswitch"><button type="button" class="arole" data-arole="${coachPage ? 'parent' : 'coach'}">${T(coachPage ? 'Я родитель' : 'Я тренер')}</button></div>`}
    ${langBar()}
    <div class="foot" style="border:0;padding:18px 0 0;margin-top:10px"><button type="button" data-legal="privacy">${T('Политика данных')}</button><button type="button" data-legal="terms">${T('Условия использования')}</button></div></form>`;
 }
-const aErr = (t) => { const e = $('#aErr'); if (e) e.textContent = t; };
+const aErr = (t) => { const e = $('#aErr'); if (e) e.textContent = T(t); };
+$('#auth').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-arole]');
+  if (b) { authRole = b.dataset.arole; renderAuth(); }
+});
 $('#auth').addEventListener('submit', async (e) => {
   e.preventDefault();
   const l = $('#aLogin').value.trim(), p = $('#aPass').value;
@@ -454,7 +463,7 @@ $('#auth').addEventListener('submit', async (e) => {
       await api('POST', '/api/setup', { login: l, password: p, code: $('#aCode') ? $('#aCode').value : '' });
       status.setup = false;
     } else {
-      await api('POST', '/api/login', { login: l, password: p });
+      await api('POST', '/api/login', { login: l, password: p, role: authRole });
     }
     await loadState(); state.view = 'kids'; state.group = 'all'; loadedKey = null; lastKid = null; render(); schedule(0);
   } catch (err) { aErr(err.message); }
