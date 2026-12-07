@@ -233,11 +233,36 @@ document.addEventListener('click', (e) => {
 });
 $('#legalClose').onclick = () => $('#legalDlg').close();
 
+// оформление: 'auto' — сезон по текущему месяцу, 'def' — как было, без сезона
+let season = (() => {
+  try { if (localStorage.getItem('gym-season') === 'def') return 'def'; } catch { /* без хранилища */ }
+  return 'auto';
+})();
+function applySeason() {
+  const key = season === 'auto' ? byDate() : season;
+  document.documentElement.dataset.season = key;
+  const h = document.querySelector('header');
+  h.querySelector('.sezd')?.remove();
+  if (SEASONS[key].emo.length) h.insertAdjacentHTML('afterbegin', seaDecor(key));
+  const chip = $('#schip');
+  chip.hidden = season === 'def';
+  chip.textContent = season === 'def' ? '' : T(SEASONS[key].chip);
+  if ($('#fsea').innerHTML) $('#fsea').innerHTML = seaBar(season);
+  if (!$('#menu').hidden) renderMenu();
+}
+function setSeason(v) {
+  if ((v !== 'auto' && v !== 'def') || v === season) return;
+  season = v;
+  try { localStorage.setItem('gym-season', v); } catch { /* без хранилища */ }
+  applySeason();
+}
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-sea]'); if (b) setSeason(b.dataset.sea); });
+
 function setLang(l) {
   if (!LANGS[l] || l === lang) return;
   lang = l;
   try { localStorage.setItem('gym-lang', l); } catch { /* без хранилища */ }
-  applyStatic(); render();
+  applyStatic(); applySeason(); render();
   if ($('#legalDlg').open) openLegal($('#legalDlg').dataset.kind || 'privacy');
   if (!$('#menu').hidden) renderMenu();
   if (!$('#kmenu').hidden) renderKeys();
@@ -271,6 +296,7 @@ function render() {
   const curG = state.groups.find((g) => g.id === state.group);
   $('#gname').textContent = isP ? T('Кабинет родителя') : T('Группа: {g}', { g: gnTitle(true) }) + (curG && curG.coaches && curG.coaches.length ? ' · ' + T('Тренеры: {c}', { c: curG.coaches.join(', ') }) : '');
   $('#hlang').innerHTML = langBar();
+  $('#fsea').innerHTML = isP ? seaBar(season) : '';
   $('#seg').hidden = isP;
   $('#seg').innerHTML = `<button data-view="kids" class="${state.view === 'kids' ? 'on' : ''}">${ic('bow', 'hi fl')}${T('Дети')}</button><button data-view="rank" class="${state.view === 'rank' ? 'on' : ''}">${ic('crown', 'hi')}${T('Рейтинг месяца')}</button>`;
   if (!isP && state.view === 'rank') { $('#tabs').innerHTML = ''; renderRank(vis); return; }
@@ -482,7 +508,8 @@ function renderMenu() {
    <div class="gi"><button class="gb ${state.group === 'all' ? 'on' : ''}" data-g="all">${T('Все дети')} <span>${k.length}</span></button></div>
    ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}"><div>${esc(g.name)}${trainers(g) ? `<small class="gt">${trainers(g)}</small>` : ''}</div> <span>${cnt(g.id)}</span></button><button class="ge" data-ge="${esc(g.id)}" aria-label="${T('Изменить')}">${ic('edit')}</button></div>`).join('')}
    ${none ? `<div class="gi"><button class="gb ${state.group === 'none' ? 'on' : ''}" data-g="none">${T('Без группы')} <span>${none}</span></button></div>` : ''}
-   <button class="gnew" id="gNew">${T('Новая группа')}</button>`;
+   <button class="gnew" id="gNew">${T('Новая группа')}</button>
+   <div class="mh">${T('Оформление')}</div>${seaBar(season)}`;
 }
 function openG(id) {
   editG = id; const g = state.groups.find((x) => x.id === id);
@@ -905,6 +932,7 @@ document.addEventListener('visibilitychange', async () => {
 window.addEventListener('online', () => { if (dirty) flush(); });
 
 applyStatic();
+applySeason();
 $('#decoL').innerHTML = gym('ribbon');
 $('#decoR').innerHTML = gym('hoop');
 (async () => {

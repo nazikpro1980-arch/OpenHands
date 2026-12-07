@@ -2,6 +2,14 @@
 /* Переводы. Ключ — русский текст; {x} — подстановка. Русский возвращается как есть. */
 const LANGS = { ru: { name: 'RU', loc: 'ru-RU' }, en: { name: 'EN', loc: 'en-GB' }, de: { name: 'DE', loc: 'de-DE' } };
 const DICT = [
+  // сезоны
+  ['Оформление', 'Theme', 'Design'],
+  ['Сезонное', 'Seasonal', 'Saisonal'],
+  ['Без сезона', 'No season', 'Ohne Saison'],
+  ['❄️ Зима', '❄️ Winter', '❄️ Winter'],
+  ['🌸 Весна', '🌸 Spring', '🌸 Frühling'],
+  ['☀️ Лето', '☀️ Summer', '☀️ Sommer'],
+  ['🍂 Осень', '🍂 Autumn', '🍂 Herbst'],
   // награды и наклейки
   ['Награды', 'Awards', 'Auszeichnungen'],
   ['Первые 10 звёзд', 'First 10 stars', 'Erste 10 Sterne'],
@@ -432,3 +440,26 @@ function applyStatic() {
     }
   }
 }
+
+/* ---------- сезоны ---------- */
+const SEASONS = {
+  def: { chip: '', emo: [] },
+  auto: { chip: '', emo: [] },
+  zima: { chip: '❄️ Зима', emo: ['❄️', '⛄', '✨', '🤍'] },
+  vesna: { chip: '🌸 Весна', emo: ['🌸', '🌷', '🦋', '🌿'] },
+  leto: { chip: '☀️ Лето', emo: ['☀️', '🌊', '🍉', '🌴'] },
+  osen: { chip: '🍂 Осень', emo: ['🍂', '🍁', '🌰', '🍄'] },
+};
+// режим оформления: сезон по текущей дате или совсем без сезона
+const SEA_MODES = [['auto', null, 'Сезонное'], ['def', '🎀', 'Без сезона']];
+const byDate = () => ['zima', 'zima', 'vesna', 'vesna', 'vesna', 'leto',
+  'leto', 'leto', 'osen', 'osen', 'osen', 'zima'][new Date().getMonth()];
+const seaBar = (cur) => '<div class="sea">' + SEA_MODES.map(([k, e, n]) =>
+  `<button type="button" data-sea="${k}" class="${k === cur ? 'on' : ''}">${e || SEASONS[byDate()].emo[0]} ${T(n)}</button>`).join('') + '</div>';
+const seaDecor = (key) => {
+  const emo = SEASONS[key].emo;
+  if (!emo.length) return '';
+  const pos = [[3, 16, 24], [13, 58, 16], [6, 84, 18], [91, 12, 22], [82, 50, 15], [94, 72, 19], [24, 88, 14], [70, 90, 16]];
+  return '<span class="sezd" aria-hidden="true">' + pos.map(([l, t, z], i) =>
+    `<i style="left:${l}%;top:${t}%;font-size:${z}px">${emo[i % emo.length]}</i>`).join('') + '</span>';
+};
