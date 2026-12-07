@@ -2,7 +2,7 @@
 # Render → New → Blueprint → этот репозиторий → ветка claude/fervent-brown-k60nyw → Apply.
 services:
   - type: web
-    name: gym-stars
+    name: rsg-star-system
     runtime: docker
     plan: free
     region: frankfurt
