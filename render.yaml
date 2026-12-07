@@ -1,0 +1,23 @@
+# Деплой «Звёздочек» (gym-stars) на Render одним блюпринтом.
+# Render → New → Blueprint → этот репозиторий → ветка claude/fervent-brown-k60nyw → Apply.
+services:
+  - type: web
+    name: gym-stars
+    runtime: docker
+    plan: free
+    region: frankfurt
+    branch: claude/fervent-brown-k60nyw
+    rootDir: gym-stars
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      # Render сам терминирует HTTPS, поэтому доверяем заголовкам прокси.
+      - key: TRUST_PROXY
+        value: "1"
+      # Код, без которого нельзя зарегистрировать первого тренера.
+      # Значение Render сгенерирует один раз: Dashboard → Environment.
+      - key: SETUP_CODE
+        generateValue: true
+      # Ключ шифрования сохранённых паролей родителей. Менять нельзя.
+      - key: PASSWORD_KEY
+        generateValue: true
