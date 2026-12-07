@@ -267,7 +267,7 @@ function setLang(l) {
   if (!$('#menu').hidden) renderMenu();
   if (!$('#kmenu').hidden) renderKeys();
   if (!$('#bmenu').hidden) renderBell();
-  if ($('#chatDlg').open) { if (chat.kidId) { $('#chTitle').textContent = isCoach() ? ((state.kids.find((c) => c.id === chat.kidId) || {}).name || T('Переписка')) : T('Сообщения тренеру'); renderThread(false); } else { $('#chTitle').textContent = T('Сообщения'); renderChatList(); } }
+  if ($('#chatDlg').open) { chatTitle(); if (chat.kidId) renderThread(false); else renderChatList(); }
 }
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-lang]'); if (b) setLang(b.dataset.lang); });
 $('#cst').onclick = () => { if (cst === 'err') flush(); };
@@ -332,7 +332,7 @@ function render() {
     <div class="top">
       ${avatarHtml(c, isP)}
       <div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="lvl main">🌱 ${T(lvl[1])}</div>
-        ${isP ? `<div class="lvl">${esc(gname)}</div>${trainers(state.groups.find((g) => g.id === c.gid)) ? `<div class="lvl">${esc(T('Тренеры: {c}', { c: trainers(state.groups.find((g) => g.id === c.gid)) }))}</div>` : ''}` : `<select class="sel" id="kg"><option value="">${T('Без группы')}</option>${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
+        ${isP ? `<div class="lvl">${esc(gname)}</div>${trainers(state.groups.find((g) => g.id === c.gid)) ? `<div class="lvl">${esc(T('Тренеры: {c}', { c: trainers(state.groups.find((g) => g.id === c.gid)) }))}</div>` : ''}` : `<select class="sel" id="kg">${isAdmin() ? `<option value="">${T('Без группы')}</option>` : ''}${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
       ${isP ? '' : `<button class="btn ghost" id="del">${T('удалить')}</button>`}
     </div>
     <div class="stats">
@@ -515,9 +515,9 @@ function renderMenu() {
   const k = state.kids, cnt = (id) => k.filter((c) => c.gid === id).length, none = k.filter((c) => !c.gid).length;
   $('#menu').innerHTML = `<h4>${ic('bow', 'hi fl')}${T('Группы')}</h4>
    <div class="gi"><button class="gb ${state.group === 'all' ? 'on' : ''}" data-g="all">${T('Все дети')} <span>${k.length}</span></button></div>
-   ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}"><div>${esc(g.name)}${trainers(g) ? `<small class="gt">${trainers(g)}</small>` : ''}</div> <span>${cnt(g.id)}</span></button><button class="ge" data-ge="${esc(g.id)}" aria-label="${T('Изменить')}">${ic('edit')}</button></div>`).join('')}
+   ${state.groups.map((g) => `<div class="gi"><button class="gb ${state.group === g.id ? 'on' : ''}" data-g="${esc(g.id)}"><div>${esc(g.name)}${trainers(g) ? `<small class="gt">${trainers(g)}</small>` : ''}</div> <span>${cnt(g.id)}</span></button>${isAdmin() ? `<button class="ge" data-ge="${esc(g.id)}" aria-label="${T('Изменить')}">${ic('edit')}</button>` : ''}</div>`).join('')}
    ${none ? `<div class="gi"><button class="gb ${state.group === 'none' ? 'on' : ''}" data-g="none">${T('Без группы')} <span>${none}</span></button></div>` : ''}
-   <button class="gnew" id="gNew">${T('Новая группа')}</button>
+   ${isAdmin() ? `<button class="gnew" id="gNew">${T('Новая группа')}</button>` : ''}
    <div class="mh">${T('Оформление')}</div>${seaBar(season)}`;
 }
 function openG(id) {
@@ -678,7 +678,9 @@ $('#addForm').addEventListener('submit', async () => {
   const ph = $('#nPhone').value.trim();
   if (!PHONE_RE.test(ph)) { toast(T('Телефон: только цифры, +, пробелы, скобки и дефис'), 3000); return; }
   const kid = {
-    id: rid(), name: n, gid: (state.group !== 'all' && state.group !== 'none') ? state.group : null,
+    id: rid(), name: n,
+    gid: (state.group !== 'all' && state.group !== 'none') ? state.group
+      : (isAdmin() ? null : (state.groups[0] || {}).id || null),
     birth: $('#nBirth').value || '', parent: $('#nParent').value.trim(), phone: ph, avatar: null, sessions: [],
   };
   state.kids.push(kid); state.active = state.kids.length - 1; loadedKey = null; save(); render();
@@ -826,9 +828,10 @@ $('#bmenu').addEventListener('click', (e) => {
 });
 
 /* ---------- мини-мессенджер ---------- */
-let chat = { sum: { unread: 0, threads: [] }, kidId: null, msgs: [], sig: '' };
+let chat = { sum: { unread: 0, threads: [] }, kidId: null, to: '', msgs: [], sig: '' };
 let tickT = null;
 const isCoach = () => state.session && state.session.role === 'coach';
+const isAdmin = () => isCoach() && state.session.admin;
 const fmtT = (ts) => new Date(ts).toLocaleTimeString(LOC(), { hour: '2-digit', minute: '2-digit' });
 function fmtD(ts) {
   const d = new Date(ts), n = new Date(), y = new Date(); y.setDate(n.getDate() - 1);
@@ -850,49 +853,75 @@ async function tick() {
 async function chatSummary() {
   chat.sum = await api('GET', '/api/chat/summary');
   updateBadges();
-  if ($('#chatDlg').open && !chat.kidId && isCoach()) renderChatList();
+  if ($('#chatDlg').open && !chat.kidId) renderChatList();
+}
+// заголовок зависит от роли и выбранной ветки
+function chatTitle() {
+  const t = $('#chTitle');
+  if (!chat.kidId) { t.textContent = T(isCoach() ? 'Сообщения' : 'Выбери тренера'); return; }
+  if (isCoach()) { const k = state.kids.find((c) => c.id === chat.kidId); t.textContent = k ? k.name : T('Переписка'); return; }
+  t.textContent = chat.to ? T('Тренер {c}', { c: chat.to }) : T('Сообщения тренеру');
 }
 function chatAva(k) {
   return `<div class="ava">${k.avatar ? `<img src="${photoUrl(k.avatar)}" alt="">` : esc(k.name[0].toUpperCase())}</div>`;
 }
-function openChat(kidId) {
+async function openChat(kidId) {
   if (!state.session) return;
   $('#chatDlg').showModal();
-  if (isCoach() && !kidId) showChatList(); else openThread(kidId || state.session.kidId);
+  if (isCoach()) { if (kidId) openThread(kidId, ''); else showChatList(); return; }
+  if (!chat.sum.threads.length) {
+    $('#chBody').innerHTML = `<div class="empty">${T('Загрузка…')}</div>`;
+    await chatSummary().catch(() => {});
+  }
+  const th = chat.sum.threads;
+  if (th.length > 1) showChatList(); else openThread(state.session.kidId, th[0] ? th[0].to : '');
 }
 function showChatList() {
-  chat.kidId = null; chat.msgs = []; chat.sig = '';
-  $('#chTitle').textContent = T('Сообщения'); $('#chBack').hidden = true; $('#chForm').hidden = true;
+  chat.kidId = null; chat.to = ''; chat.msgs = []; chat.sig = '';
+  chatTitle(); $('#chBack').hidden = true; $('#chForm').hidden = true;
   renderChatList();
   chatSummary().catch(() => {});
 }
+const thPrev = (t, mineRole) => (t.last
+  ? (t.last.from === mineRole ? T('Вы: ') : '') + esc(t.last.body) : T('Сообщений пока нет'));
+const thMeta = (t) => `<div class="tm">${t.last ? fmtT(t.last.at) : ''}${t.unread ? `<br><span class="bdg">${t.unread}</span>` : ''}</div>`;
 function renderChatList() {
+  if (!isCoach()) {
+    // у родителя ветка на каждого тренера группы
+    $('#chBody').innerHTML = chat.sum.threads.map((t) => {
+      const n = t.to || T('Тренер');
+      return `<button class="th" data-th="${esc(t.to)}"><div class="ava">${esc(n[0].toUpperCase())}</div>
+        <div class="tt"><b>${esc(n)}</b><span>${thPrev(t, 'parent')}</span></div>${thMeta(t)}</button>`;
+    }).join('');
+    return;
+  }
   const th = new Map(chat.sum.threads.map((t) => [t.kidId, t]));
   const kids = state.kids.filter((k) => state.parents.some((p) => p.kidId === k.id) || th.has(k.id))
     .sort((a, b) => ((th.get(b.id) || {}).last || { at: 0 }).at - ((th.get(a.id) || {}).last || { at: 0 }).at || byName(a.name, b.name));
   $('#chBody').innerHTML = kids.length ? kids.map((k) => {
     const t = th.get(k.id) || { unread: 0, last: null };
-    return `<button class="th" data-th="${esc(k.id)}">${chatAva(k)}<div class="tt"><b>${esc(k.name)}</b><span>${t.last ? (t.last.from === 'coach' ? T('Вы: ') : '') + esc(t.last.body) : T('Сообщений пока нет')}</span></div>
-      <div class="tm">${t.last ? fmtT(t.last.at) : ''}${t.unread ? `<br><span class="bdg">${t.unread}</span>` : ''}</div></button>`;
+    return `<button class="th" data-th="${esc(k.id)}">${chatAva(k)}<div class="tt"><b>${esc(k.name)}</b><span>${thPrev(t, 'coach')}</span></div>${thMeta(t)}</button>`;
   }).join('') : emptyBox(T('Пока нет детей с доступом родителя.<br>Создай доступ в карточке ребёнка, и родитель сможет писать тебе.'));
 }
-async function openThread(kidId) {
-  chat.kidId = kidId; chat.msgs = []; chat.sig = '';
-  const k = state.kids.find((c) => c.id === kidId);
-  $('#chTitle').textContent = isCoach() ? (k ? k.name : T('Переписка')) : T('Сообщения тренеру');
-  $('#chBack').hidden = !isCoach(); $('#chForm').hidden = false;
+async function openThread(kidId, to) {
+  chat.kidId = kidId; chat.to = to || ''; chat.msgs = []; chat.sig = '';
+  chatTitle();
+  $('#chBack').hidden = isCoach() ? false : chat.sum.threads.length < 2;
+  $('#chForm').hidden = false;
   $('#chBody').innerHTML = `<div class="empty">${T('Загрузка…')}</div>`;
   await loadThread(true);
   $('#chText').focus();
 }
+const thQ = () => (chat.to ? '?to=' + encodeURIComponent(chat.to) : '');
 async function loadThread(force) {
-  const kid = chat.kidId; if (!kid) return;
-  const j = await api('GET', '/api/chat/' + kid);
-  if (chat.kidId !== kid) return;
+  const kid = chat.kidId, to = chat.to; if (!kid) return;
+  const j = await api('GET', '/api/chat/' + kid + thQ());
+  if (chat.kidId !== kid || chat.to !== to) return;
   chat.msgs = j.messages;
+  chat.to = j.to; // сервер мог выбрать ветку за нас
   const mine = isCoach() ? 'coach' : 'parent';
   if (chat.msgs.some((m) => m.from !== mine && !m.read)) {
-    await api('POST', '/api/chat/' + kid + '/read').catch(() => {});
+    await api('POST', '/api/chat/' + kid + '/read' + thQ()).catch(() => {});
     chatSummary().catch(() => {});
   }
   const sig = chat.msgs.map((m) => m.id + ':' + (m.read ? 1 : 0)).join(',');
@@ -913,8 +942,11 @@ function renderThread(toBottom) {
 $('#chatBtn').onclick = () => openChat(null);
 $('#chClose').onclick = () => $('#chatDlg').close();
 $('#chBack').onclick = () => showChatList();
-$('#chatDlg').addEventListener('close', () => { chat.kidId = null; schedule(500); });
-$('#chBody').addEventListener('click', (e) => { const b = e.target.closest('[data-th]'); if (b) openThread(b.dataset.th); });
+$('#chatDlg').addEventListener('close', () => { chat.kidId = null; chat.to = ''; schedule(500); });
+$('#chBody').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-th]');
+  if (b) openThread(isCoach() ? b.dataset.th : state.session.kidId, isCoach() ? '' : b.dataset.th);
+});
 $('#chText').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px'; });
 $('#chText').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('#chForm').requestSubmit(); }
@@ -924,7 +956,7 @@ $('#chForm').addEventListener('submit', async (e) => {
   const t = $('#chText'), text = t.value.trim(); if (!text || !chat.kidId) return;
   t.disabled = true;
   try {
-    const m = await api('POST', '/api/chat/' + chat.kidId, { body: text });
+    const m = await api('POST', '/api/chat/' + chat.kidId, chat.to ? { body: text, to: chat.to } : { body: text });
     chat.msgs.push(m); chat.sig = ''; t.value = ''; t.style.height = 'auto'; renderThread(true);
   } catch (err) { toast(err.message, 3500); }
   finally { t.disabled = false; t.focus(); }

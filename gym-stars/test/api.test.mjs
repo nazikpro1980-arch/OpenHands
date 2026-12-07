@@ -289,6 +289,121 @@ test('чат: родитель пишет тренеру, счётчики не�
   assert.equal((await coach('POST', '/api/chat/zzzz', { body: 'привет' })).status, 400);
 });
 
+test('обычный тренер работает только со своей группой', async () => {
+  const boss = client();
+  await boss('POST', '/api/login', { login: 'coach', password: 'secret1' });
+  await boss('POST', '/api/coaches', { login: 'lena', password: 'lena-pass1' });
+  let st = (await boss('GET', '/api/state')).body;
+  const mine = 'glena001', other = 'gother01';
+  assert.equal((await boss('PUT', '/api/state', {
+    rev: st.rev, kom: {},
+    groups: [...st.groups, { id: mine, name: 'Лены', coaches: ['lena'] }, { id: other, name: 'Чужая' }],
+    kids: [...st.kids, { id: 'lk', name: 'Лиза', gid: mine, sessions: [] }, { id: 'ok', name: 'Оля', gid: other, sessions: [] }],
+  })).status, 200);
+
+  const lena = client();
+  await lena('POST', '/api/login', { login: 'lena', password: 'lena-pass1' });
+  const ls = (await lena('GET', '/api/state')).body;
+  assert.deepEqual(ls.groups.map((g) => g.id), [mine]); // чужих групп не видно
+  assert.deepEqual(ls.kids.map((k) => k.id), ['lk']);
+
+  // ставит оценки и добавляет ребёнка в свою группу
+  assert.equal((await lena('PUT', '/api/state', {
+    rev: ls.rev, groups: ls.groups, kom: { [mine + '|2026-12']: 'lk' },
+    kids: [{ ...ls.kids[0], sessions: [{ date: '2026-12-01', present: true, r: { eff: 5, toes: 5, tech: 4, conc: 4 } }] },
+      { id: 'nk', name: 'Ника', gid: mine, sessions: [] }],
+  })).status, 200);
+
+  // чужая группа и чужой ребёнок уцелели, хотя их не было в запросе
+  st = (await boss('GET', '/api/state')).body;
+  assert.equal(st.groups.some((g) => g.id === other), true);
+  assert.equal(st.kids.some((k) => k.id === 'ok'), true);
+  assert.equal(st.kids.find((k) => k.id === 'nk').gid, mine);
+  assert.equal(st.kids.find((k) => k.id === 'lk').sessions.length, 1);
+
+  // группы не создаёт, не переименовывает и не удаляет
+  const ls2 = (await lena('GET', '/api/state')).body;
+  assert.equal((await lena('PUT', '/api/state', {
+    rev: ls2.rev, kom: {}, kids: ls2.kids,
+    groups: [{ ...ls2.groups[0], name: 'Переименовал' }, { id: 'gnew1234', name: 'Моя новая' }],
+  })).status, 200);
+  st = (await boss('GET', '/api/state')).body;
+  assert.equal(st.groups.find((g) => g.id === mine).name, 'Лены');
+  assert.equal(st.groups.some((g) => g.name === 'Моя новая'), false);
+
+  // ребёнка в чужую группу или без группы не заводит
+  const ls3 = (await lena('GET', '/api/state')).body;
+  assert.equal((await lena('PUT', '/api/state', {
+    rev: ls3.rev, groups: ls3.groups, kom: {}, kids: [...ls3.kids, { id: 'bad1', name: 'Чужая', gid: null, sessions: [] }],
+  })).status, 403);
+
+  // доступ родителю и фото — только своему ребёнку
+  assert.equal((await lena('POST', '/api/parents', { kidId: 'lk', login: 'mamaL', password: 'pass-lll' })).status, 200);
+  assert.equal((await lena('POST', '/api/parents', { kidId: 'ok', login: 'mamaO', password: 'pass-ooo' })).status, 403);
+  assert.equal((await lena('DELETE', '/api/parents/ok')).status, 403);
+
+  // уборка
+  await boss('DELETE', '/api/coaches/lena');
+  const cur = (await boss('GET', '/api/state')).body;
+  await boss('PUT', '/api/state', {
+    rev: cur.rev, kom: {}, groups: cur.groups.filter((g) => ![mine, other].includes(g.id)),
+    kids: cur.kids.filter((k) => !['lk', 'nk', 'ok'].includes(k.id)),
+  });
+});
+
+test('чат: в группе несколько тренеров — родитель выбирает, кому писать', async () => {
+  const boss = client();
+  await boss('POST', '/api/login', { login: 'coach', password: 'secret1' });
+  await boss('POST', '/api/coaches', { login: 'sasha', password: 'sasha-pass1' });
+  await boss('POST', '/api/coaches', { login: 'eva1', password: 'eva1-pass1' });
+  const st = (await boss('GET', '/api/state')).body;
+  const gid = st.groups[0].id;
+  const groups = st.groups.map((g) => (g.id === gid ? { ...g, coaches: ['sasha', 'coach'] } : g));
+  const kids = [...st.kids, { id: 'da', name: 'Даша', gid, sessions: [] }];
+  assert.equal((await boss('PUT', '/api/state', { rev: st.rev, groups, kom: st.kom, kids })).status, 200);
+  assert.equal((await boss('POST', '/api/parents', { kidId: 'da', login: 'chatD', password: 'pass-ddd' })).status, 200);
+  const sasha = client(), eva = client(), pd = client();
+  await sasha('POST', '/api/login', { login: 'sasha', password: 'sasha-pass1' });
+  await eva('POST', '/api/login', { login: 'eva1', password: 'eva1-pass1' });
+  await pd('POST', '/api/login', { login: 'chatD', password: 'pass-ddd' });
+
+  // с двумя тренерами адресата нужно указать; чужого и несуществующего нельзя
+  assert.equal((await pd('POST', '/api/chat/da', { body: 'кому?' })).status, 400);
+  assert.equal((await pd('GET', '/api/chat/da')).status, 400);
+  assert.equal((await pd('POST', '/api/chat/da', { body: 'призраку', to: 'ghost' })).status, 404);
+  assert.equal((await pd('POST', '/api/chat/da', { body: 'Саша, привет!', to: 'sasha' })).status, 200);
+
+  // родитель видит по ветке на каждого тренера группы
+  let ps = (await pd('GET', '/api/chat/summary')).body;
+  assert.deepEqual(ps.threads.map((t) => t.to).sort(), ['coach', 'sasha']);
+  assert.equal(ps.threads.find((t) => t.to === 'sasha').last.body, 'Саша, привет!');
+  assert.deepEqual((await pd('GET', '/api/chat/da?to=coach')).body.messages, []);
+
+  // сообщение видит выбранный тренер и главный, но не посторонний
+  const dasha = async (c) => (await c('GET', '/api/chat/summary')).body.threads.filter((t) => t.kidId === 'da');
+  assert.equal((await dasha(sasha))[0].unread, 1);
+  assert.equal((await dasha(boss))[0].unread, 1);
+  assert.deepEqual(await dasha(eva), []);
+  assert.equal((await eva('GET', '/api/chat/da?to=sasha')).status, 403);
+  assert.equal((await eva('POST', '/api/chat/da', { body: 'влезаю', to: 'sasha' })).status, 403);
+
+  // тренер без указания ветки попадает в свою; ответ подписан его логином
+  const mine = (await sasha('GET', '/api/chat/da')).body;
+  assert.equal(mine.to, 'sasha');
+  assert.equal(mine.messages.length, 1);
+  assert.equal((await sasha('POST', '/api/chat/da', { body: 'Привет, Даша!' })).status, 200);
+  const reply = (await pd('GET', '/api/chat/da?to=sasha')).body.messages.at(-1);
+  assert.equal(reply.from, 'coach'); assert.equal(reply.by, 'sasha');
+  ps = (await pd('GET', '/api/chat/summary')).body;
+  assert.equal(ps.threads.find((t) => t.to === 'sasha').unread, 1);
+  assert.equal(ps.threads.find((t) => t.to === 'coach').unread, 0); // у другого тренера тихо
+
+  // уборка: тесты делят одну базу
+  await boss('DELETE', '/api/coaches/sasha'); await boss('DELETE', '/api/coaches/eva1');
+  const cur = (await boss('GET', '/api/state')).body;
+  await boss('PUT', '/api/state', { rev: cur.rev, groups: cur.groups, kom: cur.kom, kids: cur.kids.filter((k) => k.id !== 'da') });
+});
+
 test('чат: переписка удаляется вместе с ребёнком, частота сообщений ограничена', async () => {
   const coach = client();
   await coach('POST', '/api/login', { login: 'coach', password: 'secret1' });

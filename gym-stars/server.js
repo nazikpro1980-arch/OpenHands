@@ -63,6 +63,10 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS msg_kid ON messages(kid_id,id);
 INSERT OR IGNORE INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}');
 `);
+// переписка идёт по веткам «ребёнок — тренер»; '' — общая ветка (старые сообщения и группы без тренеров)
+const msgCols = db.prepare('PRAGMA table_info(messages)').all();
+if (!msgCols.some((c) => c.name === 'thread')) db.exec("ALTER TABLE messages ADD COLUMN thread TEXT NOT NULL DEFAULT ''");
+if (!msgCols.some((c) => c.name === 'author')) db.exec('ALTER TABLE messages ADD COLUMN author TEXT');
 if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'pw_enc')) db.exec('ALTER TABLE users ADD COLUMN pw_enc TEXT');
 if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'is_admin')) {
   db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
@@ -314,6 +318,62 @@ async function login(req, res, body, login, password, role) {
   send(res, 200, { role: user.role }, { 'Set-Cookie': cookie(req, token, SESSION_MS / 1000) });
 }
 
+/* ---------- что видит тренер ---------- */
+// Главный тренер распоряжается всем (coachGroups вернёт null). Обычный — только
+// группами, в которые его добавил главный.
+function coachGroups(u, data) {
+  if (u.is_admin) return null;
+  return new Set(data.groups.filter((g) => (g.coaches || []).includes(u.login)).map((g) => g.id));
+}
+const inScope = (mine, gid) => mine === null || (!!gid && mine.has(gid));
+const komScope = (mine, key) => mine === null || mine.has(key.split('|')[0]);
+// Ребёнок, с которым тренеру разрешено работать.
+function scopeKid(u, kidId) {
+  const { data } = getApp();
+  const kid = data.kids.find((k) => k.id === kidId);
+  if (!kid) throw bad('Ребёнок не найден');
+  if (!inScope(coachGroups(u, data), kid.gid)) throw httpErr(403, 'Этот ребёнок не в твоей группе');
+  return kid;
+}
+
+/* ---------- ветки переписки ---------- */
+// С кем у ребёнка можно переписываться: тренеры его группы, а если их нет — общая ветка.
+// Старые сообщения общей ветки остаются доступны, пока они есть.
+function chatThreads(kidId) {
+  const { data } = getApp();
+  const kid = data.kids.find((k) => k.id === kidId);
+  const group = kid && data.groups.find((g) => g.id === kid.gid);
+  const list = group && (group.coaches || []).length ? [...group.coaches] : [''];
+  if (!list.includes('') && db.prepare("SELECT 1 FROM messages WHERE kid_id=? AND thread=''").get(kidId)) list.push('');
+  return list;
+}
+// Тренер видит свою ветку всегда, общую — только у детей своей группы; главный — все.
+function canThread(u, kidId, thread) {
+  if (u.is_admin || thread === u.login) return true;
+  if (thread) return false;
+  const { data } = getApp();
+  const kid = data.kids.find((k) => k.id === kidId);
+  return !!kid && inScope(coachGroups(u, data), kid.gid);
+}
+function pickThread(u, kidId, asked) {
+  const all = chatThreads(kidId);
+  if (u.role === 'parent') {
+    const t = asked === undefined ? (all.length === 1 ? all[0] : null) : asked;
+    if (t === null) throw bad('Выбери тренера');
+    if (!all.includes(t)) throw httpErr(404, 'Не найдено');
+    return t;
+  }
+  if (asked === undefined) {
+    const t = all.includes(u.login) ? u.login : all.length === 1 ? all[0] : u.is_admin ? all[0] : null;
+    if (t === null) throw httpErr(403, 'Это переписка другого тренера');
+    asked = t;
+  }
+  // у тренера есть ветки, даже если ребёнок уже вышел из группы — только не чужие
+  if (!canThread(u, kidId, asked)) throw httpErr(403, 'Это переписка другого тренера');
+  if (!all.includes(asked) && !db.prepare('SELECT 1 FROM messages WHERE kid_id=? AND thread=?').get(kidId, asked)) throw httpErr(404, 'Не найдено');
+  return asked;
+}
+
 async function route(req, res, url) {
   const m = req.method;
   const p = url.pathname;
@@ -372,12 +432,20 @@ async function route(req, res, url) {
     if (!u) throw httpErr(401, 'Нужен вход');
     const { rev, data } = getApp();
     if (u.role === 'coach') {
+      const mine = coachGroups(u, data);
+      const seen = mine === null ? data : {
+        groups: data.groups.filter((g) => mine.has(g.id)),
+        kids: data.kids.filter((k) => inScope(mine, k.gid)),
+        kom: Object.fromEntries(Object.entries(data.kom || {}).filter(([key]) => komScope(mine, key))),
+      };
+      const ids = new Set(seen.kids.map((k) => k.id));
       const parents = db.prepare("SELECT kid_id AS kidId, login, pw_enc FROM users WHERE role='parent'").all()
+        .filter((r) => ids.has(r.kidId))
         .map((r) => ({ kidId: r.kidId, login: r.login, password: decPw(r.pw_enc) }));
       const coaches = u.is_admin
         ? db.prepare("SELECT login, is_admin AS admin, pw_enc FROM users WHERE role='coach' ORDER BY is_admin DESC, id").all().map((r) => ({ login: r.login, admin: !!r.admin, password: r.admin ? null : decPw(r.pw_enc) }))
         : undefined;
-      return send(res, 200, { role: 'coach', login: u.login, admin: !!u.is_admin, rev, ...data, parents, coaches });
+      return send(res, 200, { role: 'coach', login: u.login, admin: !!u.is_admin, rev, ...seen, parents, coaches });
     }
     const kid = data.kids.find((k) => k.id === u.kid_id);
     if (!kid) throw httpErr(404, 'Ребёнок не найден');
@@ -398,17 +466,39 @@ async function route(req, res, url) {
         db.exec('ROLLBACK');
         return send(res, 409, { error: 'conflict', rev: cur.rev });
       }
-      // тренеры групп: меняет только главный тренер, остальные сохраняют прежний список
       const logins = new Map(db.prepare("SELECT login FROM users WHERE role='coach'").all().map((r) => [r.login.toLowerCase(), r.login]));
-      const old = new Map(cur.data.groups.map((g) => [g.id, g.coaches || []]));
-      clean.groups.forEach((g, i) => {
-        if (me.is_admin) {
+      const mine = coachGroups(me, cur.data);
+      let next;
+      if (mine === null) {
+        // главный тренер меняет всё, включая состав тренеров в группах
+        clean.groups.forEach((g, i) => {
           const src = Array.isArray(b.groups[i].coaches) ? b.groups[i].coaches : [];
           g.coaches = [...new Set(src.filter((x) => typeof x === 'string' && logins.has(x.toLowerCase())).map((x) => logins.get(x.toLowerCase())))].slice(0, 20);
-        } else g.coaches = (old.get(g.id) || []).filter((x) => logins.has(x.toLowerCase()));
-      });
-      db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify(clean));
-      const ids = clean.kids.map((k) => k.id);
+        });
+        next = clean;
+      } else {
+        // обычный тренер прислал только свою часть данных: вклеиваем её в общую,
+        // группы и чужие дети остаются ровно такими, какими были
+        const sent = new Map(clean.kids.map((k) => [k.id, k]));
+        const known = new Set(cur.data.kids.map((k) => k.id));
+        const kids = [];
+        for (const k of cur.data.kids) {
+          if (!inScope(mine, k.gid)) { kids.push(k); continue; }
+          const s2 = sent.get(k.id);
+          if (s2) kids.push({ ...s2, gid: inScope(mine, s2.gid) ? s2.gid : k.gid }); // увести из своей группы нельзя
+        }
+        for (const k of clean.kids) {
+          if (known.has(k.id)) continue;
+          if (!inScope(mine, k.gid)) throw httpErr(403, 'Добавлять детей можно только в свою группу');
+          kids.push(k);
+        }
+        const kom = Object.fromEntries(Object.entries(cur.data.kom || {}).filter(([key]) => !komScope(mine, key)));
+        for (const [key, val] of Object.entries(clean.kom)) if (komScope(mine, key)) kom[key] = val;
+        const live = new Set(kids.map((k) => k.id));
+        next = { groups: cur.data.groups, kids, kom: Object.fromEntries(Object.entries(kom).filter(([, v]) => live.has(v))) };
+      }
+      db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify(next));
+      const ids = next.kids.map((k) => k.id);
       const parents = db.prepare("SELECT id,kid_id FROM users WHERE role='parent'").all();
       for (const pr of parents) {
         if (!ids.includes(pr.kid_id)) db.prepare('DELETE FROM users WHERE id=?').run(pr.id);
@@ -425,11 +515,12 @@ async function route(req, res, url) {
   }
 
   if (p === '/api/parents' && m === 'POST') {
-    needCoach(currentUser(req));
+    const me = needCoach(currentUser(req));
     const b = await readBody(req);
     const l = checkLogin(b.login);
     const pw = checkPass(b.password);
-    if (!isStr(b.kidId, 40) || !getApp().data.kids.some((k) => k.id === b.kidId)) throw bad('Ребёнок не найден');
+    if (!isStr(b.kidId, 40)) throw bad('Ребёнок не найден');
+    scopeKid(me, b.kidId);
     if (db.prepare("SELECT 1 FROM users WHERE role='parent' AND kid_id=?").get(b.kidId)) throw httpErr(409, 'Доступ для этого ребёнка уже есть');
     if (db.prepare('SELECT 1 FROM users WHERE login=?').get(l)) throw httpErr(409, 'Такой логин уже занят');
     const { salt, hash, enc } = await hashPw(pw);
@@ -477,20 +568,22 @@ async function route(req, res, url) {
     const u = currentUser(req);
     if (!u) throw httpErr(401, 'Нужен вход');
     const last = (row) => row && { from: row.from_role, body: row.body.slice(0, 120), at: row.created };
+    const stat = db.prepare(
+      `SELECT SUM(CASE WHEN from_role=? AND read=0 THEN 1 ELSE 0 END) AS unread, MAX(id) AS last_id
+       FROM messages WHERE kid_id=? AND thread=?`);
     if (u.role === 'parent') {
-      const n = db.prepare("SELECT COUNT(*) AS n FROM messages WHERE kid_id=? AND from_role='coach' AND read=0").get(u.kid_id).n;
-      const l = db.prepare('SELECT * FROM messages WHERE kid_id=? ORDER BY id DESC LIMIT 1').get(u.kid_id);
-      return send(res, 200, { unread: n, threads: [{ kidId: u.kid_id, unread: n, last: last(l) || null }] });
+      const threads = chatThreads(u.kid_id).map((to) => {
+        const r = stat.get('coach', u.kid_id, to);
+        return { kidId: u.kid_id, to, unread: r.unread || 0, last: last(r.last_id && db.prepare('SELECT * FROM messages WHERE id=?').get(r.last_id)) || null };
+      });
+      return send(res, 200, { unread: threads.reduce((a, t) => a + t.unread, 0), threads });
     }
-    const threads = db.prepare(
-      `SELECT kid_id,
-        SUM(CASE WHEN from_role='parent' AND read=0 THEN 1 ELSE 0 END) AS unread,
-        MAX(id) AS last_id
-       FROM messages GROUP BY kid_id`
-    ).all().map((r) => ({
-      kidId: r.kid_id, unread: r.unread || 0,
-      last: last(db.prepare('SELECT * FROM messages WHERE id=?').get(r.last_id)),
-    }));
+    const threads = db.prepare('SELECT DISTINCT kid_id, thread FROM messages').all()
+      .filter((r) => canThread(u, r.kid_id, r.thread))
+      .map((r) => {
+        const x = stat.get('parent', r.kid_id, r.thread);
+        return { kidId: r.kid_id, to: r.thread, unread: x.unread || 0, last: last(db.prepare('SELECT * FROM messages WHERE id=?').get(x.last_id)) };
+      });
     return send(res, 200, { unread: threads.reduce((a, t) => a + t.unread, 0), threads });
   }
 
@@ -501,18 +594,22 @@ async function route(req, res, url) {
     const kidId = cm[1];
     if (u.role === 'parent' && u.kid_id !== kidId) throw httpErr(404, 'Не найдено');
     const other = u.role === 'coach' ? 'parent' : 'coach'; // чьи сообщения читаем
-    const out = (r) => ({ id: r.id, from: r.from_role, body: r.body, at: r.created, read: !!r.read });
+    const out = (r) => ({ id: r.id, from: r.from_role, body: r.body, at: r.created, read: !!r.read, by: r.author || undefined });
+    let asked; // ветка, которую просит клиент (undefined — выбрать по умолчанию)
+    if (m === 'GET') asked = url.searchParams.has('to') ? url.searchParams.get('to') : undefined;
+    const b = m === 'POST' && !cm[2] ? await readBody(req) : null;
+    if (b && typeof b.to === 'string') asked = b.to;
+    const to = pickThread(u, kidId, asked);
     if (m === 'GET' && !cm[2]) {
       const after = Math.max(0, Number(url.searchParams.get('after')) || 0);
-      const rows = db.prepare('SELECT * FROM (SELECT * FROM messages WHERE kid_id=? AND id>? ORDER BY id DESC LIMIT 200) ORDER BY id').all(kidId, after);
-      return send(res, 200, { messages: rows.map(out) });
+      const rows = db.prepare('SELECT * FROM (SELECT * FROM messages WHERE kid_id=? AND thread=? AND id>? ORDER BY id DESC LIMIT 200) ORDER BY id').all(kidId, to, after);
+      return send(res, 200, { to, messages: rows.map(out) });
     }
     if (m === 'POST' && cm[2]) {
-      db.prepare('UPDATE messages SET read=1 WHERE kid_id=? AND from_role=? AND read=0').run(kidId, other);
+      db.prepare('UPDATE messages SET read=1 WHERE kid_id=? AND thread=? AND from_role=? AND read=0').run(kidId, to, other);
       return send(res, 200, { ok: true });
     }
     if (m === 'POST' && !cm[2]) {
-      const b = await readBody(req);
       const text = typeof b.body === 'string' ? b.body.trim() : '';
       if (!text) throw bad('Пустое сообщение');
       if (text.length > 1000) throw bad('Сообщение длиннее 1000 символов');
@@ -524,15 +621,17 @@ async function route(req, res, url) {
       const hist = (chatRate.get(u.id) || []).filter((t) => now - t < 60000);
       if (hist.length >= 20) throw httpErr(429, 'Слишком часто. Подожди минуту.');
       hist.push(now); chatRate.set(u.id, hist);
-      const r = db.prepare('INSERT INTO messages(kid_id,from_role,body,created) VALUES(?,?,?,?)').run(kidId, u.role, text, now);
+      const r = db.prepare('INSERT INTO messages(kid_id,from_role,body,created,thread,author) VALUES(?,?,?,?,?,?)')
+        .run(kidId, u.role, text, now, to, u.role === 'coach' ? u.login : null);
       return send(res, 200, out(db.prepare('SELECT * FROM messages WHERE id=?').get(Number(r.lastInsertRowid))));
     }
   }
 
   if (p === '/api/photos' && m === 'POST') {
-    needCoach(currentUser(req));
+    const me = needCoach(currentUser(req));
     const b = await readBody(req, 3_000_000);
-    if (!isStr(b.kidId, 40) || !getApp().data.kids.some((k) => k.id === b.kidId)) throw bad('Ребёнок не найден');
+    if (!isStr(b.kidId, 40)) throw bad('Ребёнок не найден');
+    scopeKid(me, b.kidId);
     const mt = typeof b.data === 'string' && b.data.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/);
     if (!mt) throw bad('Нужна картинка JPEG');
     const buf = Buffer.from(mt[1], 'base64');
@@ -550,6 +649,11 @@ async function route(req, res, url) {
     if (!u) throw httpErr(401, 'Нужен вход');
     const row = db.prepare('SELECT kid_id,data FROM photos WHERE id=?').get(ph[1]);
     if (!row || (u.role === 'parent' && u.kid_id !== row.kid_id)) throw httpErr(404, 'Не найдено');
+    if (u.role === 'coach' && !u.is_admin) {
+      const { data } = getApp();
+      const kid = data.kids.find((k) => k.id === row.kid_id);
+      if (!kid || !inScope(coachGroups(u, data), kid.gid)) throw httpErr(404, 'Не найдено');
+    }
     res.writeHead(200, {
       'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400',
       'X-Content-Type-Options': 'nosniff', 'Content-Length': row.data.length,
@@ -559,7 +663,7 @@ async function route(req, res, url) {
 
   const pm = p.match(/^\/api\/parents\/([A-Za-z0-9_-]{2,40})(\/password)?$/);
   if (pm) {
-    needCoach(currentUser(req));
+    scopeKid(needCoach(currentUser(req)), pm[1]);
     const row = db.prepare("SELECT id FROM users WHERE role='parent' AND kid_id=?").get(pm[1]);
     if (!row) throw httpErr(404, 'Доступ не найден');
     if (m === 'DELETE' && !pm[2]) {
