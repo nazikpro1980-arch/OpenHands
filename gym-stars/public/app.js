@@ -38,7 +38,9 @@ const STICKERS = [
   { id: 'help', e: '🤝', n: 'Помогала подругам' },
   { id: 'bulb', e: '💡', n: 'Быстро учится' },
 ];
-const MIN_PW = 6;
+// те же пороги, что на сервере
+const MIN_PW = { coach: 10, parent: 8 };
+const minPw = (role) => MIN_PW[role] || MIN_PW.coach;
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -89,9 +91,9 @@ function rid() {
   const a = new Uint8Array(8); crypto.getRandomValues(a);
   return 'k' + Array.from(a, (x) => (x % 36).toString(36)).join('');
 }
-function genPw() {
+function genPw(role) {
   const al = 'abcdefghjkmnpqrstuvwxyz23456789';
-  const a = new Uint8Array(8); crypto.getRandomValues(a);
+  const a = new Uint8Array(minPw(role) + 2); crypto.getRandomValues(a);
   return Array.from(a, (x) => al[x % al.length]).join('');
 }
 
@@ -320,7 +322,7 @@ function render() {
     <h3>${ic('star', 'hi fl')}${T('Оценить тренировку')} · ${esc(c.name)}</h3>
     <input type="date" id="date" value="${draftDate}">
     ${rated ? `<div class="done">${draftDate === todayStr() ? T('Сегодня уже оценена, можно изменить') : T('На {d} уже оценена, можно изменить', { d: fmt(draftDate) })}</div>` : ''}
-    <label class="row here" style="cursor:pointer;flex-wrap:nowrap"><span>✅ ${T('Была на тренировке')}</span><input type="checkbox" class="sw" id="here" ${draftHere ? 'checked' : ''}></label>
+    <label class="row here${draftHere ? ' on' : ''}" style="cursor:pointer;flex-wrap:nowrap"><span>${hereMark(draftHere)}</span><input type="checkbox" class="sw" id="here" ${draftHere ? 'checked' : ''}></label>
     <div id="crits" ${draftHere ? '' : 'hidden'}>${CRITERIA.map((cr) => `<div class="row"><span><em class="cem">${cr.e}</em>${T(cr.name)}</span>
       <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">${ic('star')}</button>`).join('')}</div></div>`).join('')}</div>
     <div class="row" style="border:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto;padding:11px 16px">${T('Добавить фото')}</button><span class="up" id="upl"></span></div>
@@ -359,6 +361,7 @@ function render() {
   </div>`;
 }
 
+const hereMark = (on) => (on ? '✅ ' : '⬜ ') + T('Была на тренировке');
 function avatarHtml(c, isP) {
   const inner = c.avatar ? `<img src="${photoUrl(c.avatar)}" alt="">` : esc(c.name[0].toUpperCase());
   return isP ? `<div class="ava">${inner}</div>`
@@ -402,17 +405,17 @@ function accessCard(c) {
   return `<div class="card"><h3>${ic('key', 'hi')}${T('Доступ родителя')}</h3>` + (p
     ? `<div style="font-size:15px">${T('Логин: ')}<b>${esc(p.login)}</b></div>
        ${fresh[c.id] ? `<div class="cred">${T('Пароль: ')}<b>${esc(fresh[c.id])}</b></div>` : ''}
-       <input type="text" id="pNew" placeholder="${T('Новый пароль (от {n} символов)', { n: MIN_PW })}" ${attrs}>
+       <input type="text" id="pNew" placeholder="${T('Новый пароль (от {n} символов)', { n: minPw('parent') })}" ${attrs}>
        <button class="btn ghost" id="pGenNew">${T('Придумать пароль')}</button>
        <button class="btn sec" id="pPw">${T('Сменить пароль')}</button><button class="btn red" id="pDel">${T('Удалить доступ')}</button>`
     : `<div class="note">${T('Родитель увидит только оценки своего ребёнка. Передай ему логин и пароль сам.')}</div>
        <input type="text" id="pLogin" placeholder="${T('Логин')}" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-       <input type="text" id="pPass" placeholder="${T('Пароль (от {n} символов)', { n: MIN_PW })}" ${attrs}>
+       <input type="text" id="pPass" placeholder="${T('Пароль (от {n} символов)', { n: minPw('parent') })}" ${attrs}>
        <button class="btn ghost" id="pGen">${T('Придумать пароль')}</button>
        <button class="btn" id="pAdd">${T('Создать доступ')}</button>`) + '</div>';
 }
 async function mkParent(c, l, p) {
-  if (!l || p.length < MIN_PW) { toast(T('Нужны логин и пароль (от {n} символов)', { n: MIN_PW })); return false; }
+  if (!l || p.length < minPw('parent')) { toast(T('Нужны логин и пароль (от {n} символов)', { n: minPw('parent') })); return false; }
   if (!(await flush())) { toast(T('Данные ещё не сохранены, попробуй позже')); return false; }
   try {
     await api('POST', '/api/parents', { kidId: c.id, login: l, password: p });
@@ -541,7 +544,7 @@ function coachesHtml() {
       ${freshC[c.login] ? `<button class="ge" data-ccopy="${esc(c.login)}" aria-label="${T('Копировать')}">${ic('copy')}</button>` : `<button class="ge" data-cgen="${esc(c.login)}" aria-label="${T('Новый пароль')}" title="${T('Новый пароль')}">${ic('refresh')}</button>`}
       <button class="ge" data-cdel="${esc(c.login)}" aria-label="${T('Удалить')}"${coachSure === c.login ? ' style="color:var(--accent)"' : ''}>${ic('trash')}</button></div>`).join('')
     + `<input type="text" id="cLogin" placeholder="${T('Логин тренера')}" maxlength="30" ${at.replace('maxlength="100" ', '')}>
-       <input type="text" id="cPass" placeholder="${T('Пароль (от {n} символов)', { n: MIN_PW })}" ${at}>
+       <input type="text" id="cPass" placeholder="${T('Пароль (от {n} символов)', { n: minPw('coach') })}" ${at}>
        <div class="row2"><button class="gnew" id="cGen" type="button" aria-label="${T('Новый пароль')}">${ic('refresh')}</button><button class="gnew" id="cAdd" type="button">${T('Добавить тренера')}</button></div>`;
 }
 async function coachApi(method, url, body, ok) {
@@ -610,8 +613,8 @@ document.addEventListener('click', async (e) => {
   if (id === 'phBtn') { $('#fPhotos').click(); return; }
   if (t.dataset.dx !== undefined) { draftPhotos.splice(+t.dataset.dx, 1); refreshDraft(); return; }
   if (t.classList.contains('thumb') && t.dataset.full) { $('#imgBig').src = photoUrl(t.dataset.full); $('#imgDlg').showModal(); return; }
-  if (id === 'pGen') { $('#pPass').value = genPw(); return; }
-  if (id === 'pGenNew') { $('#pNew').value = genPw(); return; }
+  if (id === 'pGen') { $('#pPass').value = genPw('parent'); return; }
+  if (id === 'pGenNew') { $('#pNew').value = genPw('parent'); return; }
   if (id === 'pAdd') { await mkParent(c, $('#pLogin').value.trim(), $('#pPass').value.trim()); return; }
   if (id === 'pDel') {
     try { await api('DELETE', '/api/parents/' + c.id); state.parents = state.parents.filter((x) => x.kidId !== c.id); delete fresh[c.id]; render(); toast(T('Доступ удалён')); }
@@ -620,7 +623,7 @@ document.addEventListener('click', async (e) => {
   }
   if (id === 'pPw') {
     const p = $('#pNew').value.trim();
-    if (p.length < MIN_PW) { toast(T('Пароль — минимум {n} символов', { n: MIN_PW })); return; }
+    if (p.length < minPw('parent')) { toast(T('Пароль — минимум {n} символов', { n: minPw('parent') })); return; }
     try { await api('PUT', '/api/parents/' + c.id + '/password', { password: p }); fresh[c.id] = p; render(); toast(T('Пароль изменён: {p}', { p }), 6000); }
     catch (err) { toast(err.message); }
     return;
@@ -667,7 +670,13 @@ document.addEventListener('change', async (e) => {
     return;
   }
   if (e.target.id === 'date') { if (e.target.value) { draftDate = e.target.value; render(); } return; }
-  if (e.target.id === 'here') { draftHere = e.target.checked; $('#crits').hidden = !e.target.checked; }
+  if (e.target.id === 'here') {
+    draftHere = e.target.checked;
+    $('#crits').hidden = !draftHere;
+    const row = e.target.closest('.here');
+    row.classList.toggle('on', draftHere);            // зелёной строка становится только с галочкой
+    row.querySelector('span').textContent = hereMark(draftHere);
+  }
   if (e.target.id === 'kg') { state.kids[state.active].gid = e.target.value || null; save(); render(); toast(T('Группа изменена')); }
 });
 
@@ -686,7 +695,7 @@ $('#addForm').addEventListener('submit', async () => {
   state.kids.push(kid); state.active = state.kids.length - 1; loadedKey = null; save(); render();
   if (l || p) await mkParent(kid, l, p);
 });
-$('#nGen').onclick = () => { $('#nPass').value = genPw(); };
+$('#nGen').onclick = () => { $('#nPass').value = genPw('parent'); };
 $('#addCancel').onclick = () => $('#dlg').close();
 $('#imgClose').onclick = () => $('#imgDlg').close();
 ['#dlg', '#gdlg', '#stkDlg', '#pwDlg', '#outDlg', '#imgDlg', '#chatDlg', '#legalDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
@@ -707,20 +716,20 @@ $('#kmenu').addEventListener('click', async (e) => {
     const i = state.kids.findIndex((c) => c.id === b.dataset.open); if (i < 0) return;
     state.active = i; state.view = 'kids'; state.group = 'all'; kOpen(false); render();
   } else if (b.dataset.gen) {
-    const p = genPw();
+    const p = genPw('parent');
     try { await api('PUT', '/api/parents/' + b.dataset.gen + '/password', { password: p }); fresh[b.dataset.gen] = p; renderKeys(); }
     catch (err) { toast(err.message); }
   } else if (b.dataset.copy) {
     const k = state.kids.find((c) => c.id === b.dataset.copy), pr = state.parents.find((x) => x.kidId === b.dataset.copy);
     try { await navigator.clipboard.writeText(T('{k}\nЛогин: {l}\nПароль: {p}', { k: k.name, l: pr.login, p: fresh[k.id] })); toast(T('Скопировано')); }
     catch { toast(T('Не удалось скопировать')); }
-  } else if (b.id === 'cGen') { $('#cPass').value = genPw();
+  } else if (b.id === 'cGen') { $('#cPass').value = genPw('coach');
   } else if (b.id === 'cAdd') {
     const l = $('#cLogin').value.trim(), p = $('#cPass').value.trim();
-    if (!l || p.length < MIN_PW) { toast(T('Нужны логин и пароль (от {n} символов)', { n: MIN_PW })); return; }
+    if (!l || p.length < minPw('coach')) { toast(T('Нужны логин и пароль (от {n} символов)', { n: minPw('coach') })); return; }
     await coachApi('POST', '/api/coaches', { login: l, password: p }, () => { freshC[l] = p; toast(T('Тренер добавлен. Логин: {l} · пароль: {p}', { l, p }), 8000); });
   } else if (b.dataset.cgen) {
-    const p = genPw(), l = b.dataset.cgen;
+    const p = genPw('coach'), l = b.dataset.cgen;
     await coachApi('PUT', '/api/coaches/' + encodeURIComponent(l) + '/password', { password: p }, () => { freshC[l] = p; });
   } else if (b.dataset.cdel) {
     const l = b.dataset.cdel;

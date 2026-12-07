@@ -18,6 +18,3 @@ services:
       # Значение Render сгенерирует один раз: Dashboard → Environment.
       - key: SETUP_CODE
         generateValue: true
-      # Ключ шифрования сохранённых паролей родителей. Менять нельзя.
-      - key: PASSWORD_KEY
-        generateValue: true

@@ -14,13 +14,23 @@ const scrypt = promisify(crypto.scrypt);
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-const TRUST_PROXY = process.env.TRUST_PROXY === '1';
-const SETUP_CODE = process.env.SETUP_CODE || '';
+// сколько прокси стоит перед нами: они дописывают адрес справа, поэтому
+// клиентским считаем TRUST_PROXY-й элемент с конца, а не первый — тот подделывается
+const TRUST_PROXY = Math.max(0, Math.min(10, Number(process.env.TRUST_PROXY) || 0));
+// без кода установки первый встречный занял бы свежий сервер; нет своего — делаем сами
+const SETUP_CODE = process.env.SETUP_CODE || crypto.randomBytes(9).toString('base64url');
+const SETUP_CODE_MADE = !process.env.SETUP_CODE;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const PUB = path.join(__dirname, 'public');
 const MAX_BODY = 1_000_000;
 const SESSION_MS = 30 * 24 * 3600 * 1000;
-const MIN_PW = 6;
+const MIN_PW = { coach: 10, parent: 8 };
+// самые ходовые пароли и клавиатурные ряды: их подбирают первыми
+const WEAK = new Set(['password', 'passwort', 'qwertyui', 'qwertyuiop', 'qwerty123', 'qwertz123',
+  '12345678', '123456789', '1234567890', '11111111', '87654321', 'iloveyou', 'princess', 'sunshine',
+  'football', 'baseball', 'superman', 'trustno1', 'starwars', 'whatever', 'computer', 'michelle',
+  'jennifer', 'parol123', 'parolparol', 'gymnastics', 'gimnastika', 'admin123', 'administrator',
+  'letmein123', 'welcome123', 'passw0rd', 'p@ssword', 'zxcvbnm123', 'qazwsxedc']);
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'gym.db'));
@@ -61,13 +71,15 @@ CREATE TABLE IF NOT EXISTS messages(
   read INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS msg_kid ON messages(kid_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS parent_kid ON users(kid_id) WHERE role='parent';
 INSERT OR IGNORE INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}');
 `);
 // переписка идёт по веткам «ребёнок — тренер»; '' — общая ветка (старые сообщения и группы без тренеров)
 const msgCols = db.prepare('PRAGMA table_info(messages)').all();
 if (!msgCols.some((c) => c.name === 'thread')) db.exec("ALTER TABLE messages ADD COLUMN thread TEXT NOT NULL DEFAULT ''");
 if (!msgCols.some((c) => c.name === 'author')) db.exec('ALTER TABLE messages ADD COLUMN author TEXT');
-if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'pw_enc')) db.exec('ALTER TABLE users ADD COLUMN pw_enc TEXT');
+// пароли больше не хранятся в обратимом виде: вычищаем копии из старых баз
+if (db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'pw_enc')) db.exec('UPDATE users SET pw_enc=NULL');
 if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'is_admin')) {
   db.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
   // уже существующий первый тренер становится главным
@@ -87,32 +99,10 @@ const STICKERS = ['bow', 'flower', 'heart', 'cup', 'gold', 'shoes', 'fly', 'rain
 const PID = /^[a-f0-9]{32}$/;
 const isStr = (v, max) => typeof v === 'string' && v.length <= max;
 
-/* Копия пароля для показа тренеру: AES-256-GCM, ключ из PASSWORD_KEY или файла в DATA_DIR. */
-const PWKEY = (() => {
-  if (process.env.PASSWORD_KEY) return crypto.createHash('sha256').update(process.env.PASSWORD_KEY).digest();
-  const f = path.join(DATA_DIR, '.pwkey');
-  try { return Buffer.from(fs.readFileSync(f, 'utf8').trim(), 'hex'); } catch { /* создадим */ }
-  const k = crypto.randomBytes(32);
-  fs.writeFileSync(f, k.toString('hex'), { mode: 0o600 });
-  return k;
-})();
-function encPw(pw) {
-  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', PWKEY, iv);
-  const ct = Buffer.concat([c.update(pw, 'utf8'), c.final()]);
-  return Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
-}
-function decPw(b64) {
-  if (!b64) return null;
-  try {
-    const b = Buffer.from(b64, 'base64'), d = crypto.createDecipheriv('aes-256-gcm', PWKEY, b.subarray(0, 12));
-    d.setAuthTag(b.subarray(12, 28));
-    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
-  } catch { return null; }
-}
 async function hashPw(pw, saltHex) {
   const salt = saltHex ? Buffer.from(saltHex, 'hex') : crypto.randomBytes(16);
   const h = await scrypt(pw, salt, 64);
-  return { salt: salt.toString('hex'), hash: h.toString('hex'), enc: encPw(pw) };
+  return { salt: salt.toString('hex'), hash: h.toString('hex') };
 }
 const DUMMY = { salt: '00'.repeat(16), hash: '00'.repeat(64) };
 async function checkPw(user, pw) {
@@ -128,10 +118,14 @@ function checkLogin(l) {
   }
   return l.trim();
 }
-function checkPass(p) {
-  if (typeof p !== 'string' || p.length < MIN_PW || p.length > 100) {
-    throw bad(`Пароль: от ${MIN_PW} символов`);
-  }
+function checkPass(p, role = 'coach', login = '') {
+  const min = MIN_PW[role] || MIN_PW.coach;
+  if (typeof p !== 'string' || p.length < min || p.length > 100) throw bad(`Пароль: от ${min} символов`);
+  const low = p.toLowerCase();
+  if (login && low === String(login).toLowerCase()) throw bad('Пароль не должен совпадать с логином');
+  if (WEAK.has(low)) throw bad('Такой пароль слишком простой, придумай другой');
+  if (/^(.)\1+$/.test(p)) throw bad('Такой пароль слишком простой, придумай другой');
+  if (/^(?:0?1?2?3?4?5?6?7?8?9?)+$/.test(p) && /^\d+$/.test(p)) throw bad('Такой пароль слишком простой, придумай другой');
   return p;
 }
 
@@ -164,9 +158,15 @@ const blocked = (k, limit) => {
   return f.n >= limit;
 };
 const addFail = (k) => {
+  if (fails.size > 20000) for (const [key, v] of fails) { if (v.until <= Date.now()) fails.delete(key); }
+  if (fails.size > 20000) return; // под атакой не раздуваем память дальше
   const f = fails.get(k) || { n: 0, until: 0 };
   f.n += 1; f.until = Date.now() + 10 * 60 * 1000;
   fails.set(k, f);
+};
+const unFail = (k) => {
+  const f = fails.get(k);
+  if (f && f.n > 0) { f.n -= 1; if (!f.n) fails.delete(k); }
 };
 
 const chatRate = new Map();
@@ -176,7 +176,10 @@ function parseCookies(req) {
   const out = {};
   for (const part of (req.headers.cookie || '').split(';')) {
     const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i > 0) {
+      const raw = part.slice(i + 1).trim();
+      try { out[part.slice(0, i).trim()] = decodeURIComponent(raw); } catch { out[part.slice(0, i).trim()] = raw; }
+    }
   }
   return out;
 }
@@ -202,9 +205,12 @@ function currentUser(req) {
   }
   return row;
 }
-const clientIp = (req) => (TRUST_PROXY && req.headers['x-forwarded-for'])
-  ? String(req.headers['x-forwarded-for']).split(',')[0].trim()
-  : req.socket.remoteAddress || '';
+function clientIp(req) {
+  const direct = req.socket.remoteAddress || '';
+  if (!TRUST_PROXY) return direct;
+  const chain = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+  return chain.length >= TRUST_PROXY ? chain[chain.length - TRUST_PROXY] : direct;
+}
 
 /* ---------- данные приложения ---------- */
 const getApp = () => {
@@ -265,6 +271,7 @@ function send(res, status, body, headers = {}) {
   res.writeHead(status, {
     'Content-Type': isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...SEC,
     ...headers,
   });
   res.end(isObj ? JSON.stringify(body) : body);
@@ -297,17 +304,17 @@ const needCoach = (u) => {
 
 async function login(req, res, body, login, password, role) {
   const ip = clientIp(req);
+  const name = String(login).slice(0, 100).toLowerCase();
   const k1 = `ip|${ip}`;
-  const k2 = `lg|${ip}|${String(login).toLowerCase()}`;
-  if (blocked(k1, 40) || blocked(k2, 8)) throw httpErr(429, 'Слишком много попыток. Подожди 10 минут.');
+  const k2 = `lg|${ip}|${name}`;
+  const k3 = `ac|${name}`; // перебор одного аккаунта с разных адресов
+  if (blocked(k1, 40) || blocked(k2, 8) || blocked(k3, 25)) throw httpErr(429, 'Слишком много попыток. Подожди 10 минут.');
+  // засчитываем попытку ДО долгого scrypt, иначе параллельная пачка проходит мимо лимита
+  addFail(k2); addFail(k1); addFail(k3);
   const user = db.prepare('SELECT * FROM users WHERE login=?').get(String(login));
   const ok = await checkPw(user, String(password));
-  if (!ok) {
-    addFail(k2);
-    addFail(k1); // общий лимит с одного адреса выше, чтобы не блокировать целую сеть
-    throw httpErr(401, 'Неверный логин или пароль');
-  }
-  fails.delete(k2);
+  if (!ok) throw httpErr(401, 'Неверный логин или пароль');
+  fails.delete(k2); unFail(k1); unFail(k3);
   // вход разделён на страницы тренера и родителя: подсказываем, если человек не на своей
   if (role && user.role !== role) {
     throw httpErr(403, user.role === 'coach'
@@ -316,6 +323,24 @@ async function login(req, res, body, login, password, role) {
   }
   const token = startSession(user.id);
   send(res, 200, { role: user.role }, { 'Set-Cookie': cookie(req, token, SESSION_MS / 1000) });
+}
+
+// Вырезаем APPn и COM: там живут EXIF с координатами съёмки и прочие следы.
+function stripJpegMeta(buf) {
+  const out = [buf.subarray(0, 2)];
+  let i = 2;
+  while (i + 3 < buf.length) {
+    if (buf[i] !== 0xff) break;
+    const marker = buf[i + 1];
+    if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) { i += 2; continue; }
+    if (marker === 0xda) { out.push(buf.subarray(i)); return Buffer.concat(out); } // пошли пиксели
+    const len = buf.readUInt16BE(i + 2);
+    if (len < 2 || i + 2 + len > buf.length) break;
+    const meta = (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe;
+    if (!meta) out.push(buf.subarray(i, i + 2 + len));
+    i += 2 + len;
+  }
+  return buf; // разобрать не вышло — отдаём как есть, формат уже проверен
 }
 
 /* ---------- что видит тренер ---------- */
@@ -347,13 +372,14 @@ function chatThreads(kidId) {
   if (!list.includes('') && db.prepare("SELECT 1 FROM messages WHERE kid_id=? AND thread=''").get(kidId)) list.push('');
   return list;
 }
-// Тренер видит свою ветку всегда, общую — только у детей своей группы; главный — все.
+// Тренер читает переписку, только пока ребёнок в его группе: ушёл из группы —
+// доступ к истории закрыт. Главный видит всё.
 function canThread(u, kidId, thread) {
-  if (u.is_admin || thread === u.login) return true;
-  if (thread) return false;
+  if (u.is_admin) return true;
   const { data } = getApp();
   const kid = data.kids.find((k) => k.id === kidId);
-  return !!kid && inScope(coachGroups(u, data), kid.gid);
+  if (!kid || !inScope(coachGroups(u, data), kid.gid)) return false;
+  return !thread || thread === u.login;
 }
 function pickThread(u, kidId, asked) {
   const all = chatThreads(kidId);
@@ -397,26 +423,38 @@ async function route(req, res, url) {
   if (p === '/api/setup' && m === 'POST') {
     const b = await readBody(req);
     if (hasCoach()) throw httpErr(409, 'Тренер уже создан');
-    if (SETUP_CODE) {
-      const a = Buffer.from(sha(String(b.code || '')));
-      const c = Buffer.from(sha(SETUP_CODE));
-      if (!crypto.timingSafeEqual(a, c)) throw httpErr(403, 'Неверный код установки');
-    }
+    const k = `su|${clientIp(req)}`;
+    if (blocked(k, 5)) throw httpErr(429, 'Слишком много попыток. Подожди 10 минут.');
+    addFail(k); // код установки подбирать нельзя
+    const a = Buffer.from(sha(String(b.code || '')));
+    const c = Buffer.from(sha(SETUP_CODE));
+    if (!crypto.timingSafeEqual(a, c)) throw httpErr(403, 'Неверный код установки');
+    fails.delete(k);
     const l = checkLogin(b.login);
-    const pw = checkPass(b.password);
-    const { salt, hash, enc } = await hashPw(pw);
-    const r = db.prepare("INSERT INTO users(role,login,salt,hash,is_admin,pw_enc) VALUES('coach',?,?,?,1,?)").run(l, salt, hash, enc);
+    const pw = checkPass(b.password, 'coach', l);
+    const { salt, hash } = await hashPw(pw); // долгое — до транзакции
     const gid = () => 'g' + crypto.randomBytes(4).toString('hex');
-    db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify({
-      kids: [], groups: [{ id: gid(), name: 'Младшая' }, { id: gid(), name: 'Старшая' }], kom: {},
-    }));
-    const token = startSession(Number(r.lastInsertRowid));
-    return send(res, 200, { role: 'coach' }, { 'Set-Cookie': cookie(req, token, SESSION_MS / 1000) });
+    let id;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      // проверка и вставка в одной транзакции: иначе два запроса создадут двух главных
+      if (hasCoach()) { db.exec('ROLLBACK'); throw httpErr(409, 'Тренер уже создан'); }
+      id = Number(db.prepare("INSERT INTO users(role,login,salt,hash,is_admin) VALUES('coach',?,?,?,1)").run(l, salt, hash).lastInsertRowid);
+      db.prepare('UPDATE app SET rev=rev+1,data=? WHERE id=1').run(JSON.stringify({
+        kids: [], groups: [{ id: gid(), name: 'Младшая' }, { id: gid(), name: 'Старшая' }], kom: {},
+      }));
+      db.exec('COMMIT');
+    } catch (e) {
+      try { db.exec('ROLLBACK'); } catch { /* уже закрыто */ }
+      throw e;
+    }
+    return send(res, 200, { role: 'coach' }, { 'Set-Cookie': cookie(req, startSession(id), SESSION_MS / 1000) });
   }
 
   if (p === '/api/login' && m === 'POST') {
     const b = await readBody(req);
     if (typeof b.login !== 'string' || typeof b.password !== 'string') throw bad('Введите логин и пароль');
+    if (b.login.length > 100 || b.password.length > 200) throw bad('Введите логин и пароль');
     const role = b.role === 'coach' || b.role === 'parent' ? b.role : '';
     return login(req, res, b, b.login.trim(), b.password, role);
   }
@@ -439,11 +477,12 @@ async function route(req, res, url) {
         kom: Object.fromEntries(Object.entries(data.kom || {}).filter(([key]) => komScope(mine, key))),
       };
       const ids = new Set(seen.kids.map((k) => k.id));
-      const parents = db.prepare("SELECT kid_id AS kidId, login, pw_enc FROM users WHERE role='parent'").all()
+      // пароли не отдаём никогда: тренер видит новый пароль только в момент его создания
+      const parents = db.prepare("SELECT kid_id AS kidId, login FROM users WHERE role='parent'").all()
         .filter((r) => ids.has(r.kidId))
-        .map((r) => ({ kidId: r.kidId, login: r.login, password: decPw(r.pw_enc) }));
+        .map((r) => ({ kidId: r.kidId, login: r.login }));
       const coaches = u.is_admin
-        ? db.prepare("SELECT login, is_admin AS admin, pw_enc FROM users WHERE role='coach' ORDER BY is_admin DESC, id").all().map((r) => ({ login: r.login, admin: !!r.admin, password: r.admin ? null : decPw(r.pw_enc) }))
+        ? db.prepare("SELECT login, is_admin AS admin FROM users WHERE role='coach' ORDER BY is_admin DESC, id").all().map((r) => ({ login: r.login, admin: !!r.admin }))
         : undefined;
       return send(res, 200, { role: 'coach', login: u.login, admin: !!u.is_admin, rev, ...seen, parents, coaches });
     }
@@ -493,7 +532,10 @@ async function route(req, res, url) {
           kids.push(k);
         }
         const kom = Object.fromEntries(Object.entries(cur.data.kom || {}).filter(([key]) => !komScope(mine, key)));
-        for (const [key, val] of Object.entries(clean.kom)) if (komScope(mine, key)) kom[key] = val;
+        const seenIds = new Set(cur.data.kids.filter((k) => inScope(mine, k.gid)).map((k) => k.id));
+        clean.kids.forEach((k) => { if (inScope(mine, k.gid)) seenIds.add(k.id); });
+        // наградить можно только ребёнка из своей группы
+        for (const [key, val] of Object.entries(clean.kom)) if (komScope(mine, key) && seenIds.has(val)) kom[key] = val;
         const live = new Set(kids.map((k) => k.id));
         next = { groups: cur.data.groups, kids, kom: Object.fromEntries(Object.entries(kom).filter(([, v]) => live.has(v))) };
       }
@@ -518,13 +560,13 @@ async function route(req, res, url) {
     const me = needCoach(currentUser(req));
     const b = await readBody(req);
     const l = checkLogin(b.login);
-    const pw = checkPass(b.password);
+    const pw = checkPass(b.password, 'parent', l);
     if (!isStr(b.kidId, 40)) throw bad('Ребёнок не найден');
     scopeKid(me, b.kidId);
     if (db.prepare("SELECT 1 FROM users WHERE role='parent' AND kid_id=?").get(b.kidId)) throw httpErr(409, 'Доступ для этого ребёнка уже есть');
     if (db.prepare('SELECT 1 FROM users WHERE login=?').get(l)) throw httpErr(409, 'Такой логин уже занят');
-    const { salt, hash, enc } = await hashPw(pw);
-    db.prepare("INSERT INTO users(role,login,salt,hash,kid_id,pw_enc) VALUES('parent',?,?,?,?,?)").run(l, salt, hash, b.kidId, enc);
+    const { salt, hash } = await hashPw(pw);
+    db.prepare("INSERT INTO users(role,login,salt,hash,kid_id) VALUES('parent',?,?,?,?)").run(l, salt, hash, b.kidId);
     return send(res, 200, { ok: true });
   }
 
@@ -532,10 +574,10 @@ async function route(req, res, url) {
     needAdmin(currentUser(req));
     const b = await readBody(req);
     const l = checkLogin(b.login);
-    const pw = checkPass(b.password);
+    const pw = checkPass(b.password, 'coach', l);
     if (db.prepare('SELECT 1 FROM users WHERE login=?').get(l)) throw httpErr(409, 'Такой логин уже занят');
-    const { salt, hash, enc } = await hashPw(pw);
-    db.prepare("INSERT INTO users(role,login,salt,hash,pw_enc) VALUES('coach',?,?,?,?)").run(l, salt, hash, enc);
+    const { salt, hash } = await hashPw(pw);
+    db.prepare("INSERT INTO users(role,login,salt,hash) VALUES('coach',?,?,?)").run(l, salt, hash);
     return send(res, 200, { ok: true });
   }
 
@@ -548,6 +590,8 @@ async function route(req, res, url) {
     if (row.id === me.id || row.is_admin) throw httpErr(403, 'Главного тренера менять нельзя');
     if (m === 'DELETE' && !com[2]) {
       db.prepare('DELETE FROM users WHERE id=?').run(row.id);
+      // логин могут выдать заново — его переписки не должны достаться тёзке
+      db.prepare("UPDATE messages SET thread='' WHERE thread=?").run(row.login);
       const cur = getApp();
       if (cur.data.groups.some((g) => (g.coaches || []).includes(row.login))) {
         cur.data.groups.forEach((g) => { g.coaches = (g.coaches || []).filter((x) => x !== row.login); });
@@ -557,8 +601,8 @@ async function route(req, res, url) {
     }
     if (m === 'PUT' && com[2]) {
       const b = await readBody(req);
-      const { salt, hash, enc } = await hashPw(checkPass(b.password));
-      db.prepare('UPDATE users SET salt=?,hash=?,pw_enc=? WHERE id=?').run(salt, hash, enc, row.id);
+      const { salt, hash } = await hashPw(checkPass(b.password, 'coach', row.login));
+      db.prepare('UPDATE users SET salt=?,hash=? WHERE id=?').run(salt, hash, row.id);
       db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id);
       return send(res, 200, { ok: true });
     }
@@ -637,9 +681,10 @@ async function route(req, res, url) {
     const buf = Buffer.from(mt[1], 'base64');
     if (buf.length < 100 || buf.length > 1_500_000) throw bad('Фото слишком большое');
     if (!(buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)) throw bad('Это не JPEG');
+    const clean = stripJpegMeta(buf);
     if (db.prepare('SELECT COUNT(*) AS n FROM photos WHERE kid_id=?').get(b.kidId).n >= 500) throw httpErr(429, 'Слишком много фото у одного ребёнка');
     const id = crypto.randomBytes(16).toString('hex');
-    db.prepare('INSERT INTO photos(id,kid_id,data,created) VALUES(?,?,?,?)').run(id, b.kidId, buf, Date.now());
+    db.prepare('INSERT INTO photos(id,kid_id,data,created) VALUES(?,?,?,?)').run(id, b.kidId, clean, Date.now());
     return send(res, 200, { id });
   }
 
@@ -655,7 +700,7 @@ async function route(req, res, url) {
       if (!kid || !inScope(coachGroups(u, data), kid.gid)) throw httpErr(404, 'Не найдено');
     }
     res.writeHead(200, {
-      'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400',
+      'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=300',
       'X-Content-Type-Options': 'nosniff', 'Content-Length': row.data.length,
     });
     return res.end(Buffer.from(row.data));
@@ -664,7 +709,7 @@ async function route(req, res, url) {
   const pm = p.match(/^\/api\/parents\/([A-Za-z0-9_-]{2,40})(\/password)?$/);
   if (pm) {
     scopeKid(needCoach(currentUser(req)), pm[1]);
-    const row = db.prepare("SELECT id FROM users WHERE role='parent' AND kid_id=?").get(pm[1]);
+    const row = db.prepare("SELECT id, login FROM users WHERE role='parent' AND kid_id=?").get(pm[1]);
     if (!row) throw httpErr(404, 'Доступ не найден');
     if (m === 'DELETE' && !pm[2]) {
       db.prepare('DELETE FROM users WHERE id=?').run(row.id);
@@ -672,8 +717,8 @@ async function route(req, res, url) {
     }
     if (m === 'PUT' && pm[2]) {
       const b = await readBody(req);
-      const { salt, hash, enc } = await hashPw(checkPass(b.password));
-      db.prepare('UPDATE users SET salt=?,hash=?,pw_enc=? WHERE id=?').run(salt, hash, enc, row.id);
+      const { salt, hash } = await hashPw(checkPass(b.password, 'parent', row.login));
+      db.prepare('UPDATE users SET salt=?,hash=? WHERE id=?').run(salt, hash, row.id);
       db.prepare('DELETE FROM sessions WHERE user_id=?').run(row.id); // старые входы закрываем
       return send(res, 200, { ok: true });
     }
@@ -683,10 +728,17 @@ async function route(req, res, url) {
     const u = needCoach(currentUser(req));
     const b = await readBody(req);
     const full = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
+    const k = `pw|${u.id}`;
+    if (blocked(k, 8)) throw httpErr(429, 'Слишком много попыток. Подожди 10 минут.');
+    addFail(k);
     if (!(await checkPw(full, String(b.oldPassword || '')))) throw httpErr(403, 'Старый пароль неверный');
-    const { salt, hash, enc } = await hashPw(checkPass(b.password));
-    db.prepare('UPDATE users SET salt=?,hash=?,pw_enc=? WHERE id=?').run(salt, hash, enc, u.id);
-    return send(res, 200, { ok: true });
+    fails.delete(k);
+    const { salt, hash } = await hashPw(checkPass(b.password, u.role, u.login));
+    db.prepare('UPDATE users SET salt=?,hash=? WHERE id=?').run(salt, hash, u.id);
+    // смена пароля выкидывает все прежние входы, включая украденную сессию
+    db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);
+    const token = startSession(u.id);
+    return send(res, 200, { ok: true }, { 'Set-Cookie': cookie(req, token, SESSION_MS / 1000) });
   }
 
   if (p.startsWith('/api/')) throw httpErr(404, 'Не найдено');
@@ -703,6 +755,9 @@ const SEC = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), interest-cohort=()',
+  // год только по https, иначе первый заход по http можно перехватить
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
 };
 function serveStatic(req, res, p) {
   if (req.method !== 'GET' && req.method !== 'HEAD') throw httpErr(405, 'Метод не поддерживается');
@@ -752,6 +807,10 @@ cleanup();
 setInterval(cleanup, 3600 * 1000).unref();
 
 if (require.main === module) {
-  server.listen(PORT, HOST, () => console.log(`Звёздочки: http://localhost:${PORT}  (данные: ${DATA_DIR})`));
+  server.listen(PORT, HOST, () => {
+    console.log(`Звёздочки: http://localhost:${PORT}  (данные: ${DATA_DIR})`);
+    // без своего SETUP_CODE код виден только тому, кто смотрит лог сервера
+    if (SETUP_CODE_MADE && !hasCoach()) console.log(`Код установки (одноразовый, для создания тренера): ${SETUP_CODE}`);
+  });
 }
 module.exports = { server, db };
