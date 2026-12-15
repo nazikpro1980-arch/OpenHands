@@ -1,9 +1,9 @@
 'use strict';
 const CRITERIA = [
   { id: 'eff', e: '💪', name: 'Старание' },
-  { id: 'toes', e: '🩰', name: 'Натянутые носки' },
+  { id: 'toes', e: '🩰', name: 'Носочки' },
   { id: 'tech', e: '🤸', name: 'Техника' },
-  { id: 'conc', e: '👀', name: 'Концентрация' },
+  { id: 'conc', e: '👀', name: 'Внимание' },
 ];
 const LEVELS = [[0, 'Новичок'], [20, 'Грация'], [60, 'Звёздочка'], [120, 'Мастер'], [250, 'Чемпионка']];
 
@@ -38,6 +38,13 @@ const STICKERS = [
   { id: 'help', e: '🤝', n: 'Помогала подругам' },
   { id: 'bulb', e: '💡', n: 'Быстро учится' },
 ];
+STICKERS.push(...[['spark','Звезда тренировки'],['gem','Точность'],['crown','Артистизм'],['arc','Красивый прыжок']].map(([id,n])=>({id,n})));
+const centers = [[181,187],[484,181],[779,188],[1080,190],[178,493],[475,484],[774,490],[1081,484],[177,781],[475,785],[772,787],[1073,790],[173,1072],[466,1072],[758,1066],[1069,1070]];
+function charm(i) {
+  const [x,y]=centers[i], size=i===15?317:298;
+  return `<span aria-hidden="true" class="charm" style="background-size:${1263/size*100}% ${1245/size*100}%;background-position:${(x-size/2)/(1263-size)*100}% ${(y-size/2)/(1245-size)*100}%"></span>`;
+}
+const prizeIcons=[12,4,13,15,1,6,9,3,13,5,14,8];
 // те же пороги, что на сервере
 const MIN_PW = { coach: 10, parent: 8 };
 const minPw = (role) => MIN_PW[role] || MIN_PW.coach;
@@ -69,10 +76,10 @@ function awardsCard(c, isP) {
   const st = kidStats(c);
   const got = new Set(c.stickers || []);
   const mine = STICKERS.filter((s) => got.has(s.id));
-  const slots = mine.map((s) => `<div class="bd"><i>${s.e}</i><p>${T(s.n)}</p></div>`).join('');
-  return `<div class="card">
-    <h3>${ic('star', 'hi fl')}${T('Награды')}</h3>
-    <div class="bdl">${AWARDS.map((a) => `<div class="bd ${a.f(st) ? '' : 'off'}"><i>${a.e}</i><p>${T(a.n)}</p></div>`).join('')}</div>
+  const slots = mine.map((s) => `<div class="bd"><i>${charm(STICKERS.indexOf(s))}</i><p>${T(s.n)}</p></div>`).join('');
+  return `<div class="card prizes">
+    <h3>${ic('star', 'hi fl')}${T('Награды')} <small class="collected">${AWARDS.filter(a=>a.f(st)).length} / ${AWARDS.length}</small></h3>
+    <div class="bdl">${AWARDS.map((a) => `<div class="bd ${a.f(st) ? '' : 'off'}"><i>${charm(prizeIcons[AWARDS.indexOf(a)])}</i><p>${T(a.n)}</p></div>`).join('')}</div>
     <div class="bdh">${T('Наклейки от тренера')}</div>
     ${isP && !mine.length ? `<div class="nost">${T('Пока ни одной — их ставит тренер.')}</div>`
     : `<div class="bdl">${slots}${isP ? '' : `<button class="bd add" id="stkAdd" type="button"><i>+</i><p>${T('Поставить')}</p></button>`}</div>`}
@@ -84,19 +91,13 @@ function renderStickers() {
   const got = new Set(c.stickers || []);
   $('#stkTitle').textContent = T('Наклейки · {n}', { n: c.name });
   $('#stkList').innerHTML = STICKERS.map((s) =>
-    `<button class="bd ${got.has(s.id) ? '' : 'off'}" type="button" data-stk="${s.id}"><i>${s.e}</i><p>${T(s.n)}</p></button>`).join('');
+    `<button class="bd ${got.has(s.id) ? '' : 'off'}" type="button" aria-pressed="${got.has(s.id)}" data-stk="${s.id}"><i>${charm(STICKERS.indexOf(s))}</i><p>${T(s.n)}</p></button>`).join('');
 }
 const starsRO = (n) => '<div class="stars small">' + [1, 2, 3, 4, 5].map((i) => `<span class="star ${i <= Math.round(n) ? 'f' : ''}">${ic('star')}</span>`).join('') + '</div>';
 function rid() {
   const a = new Uint8Array(8); crypto.getRandomValues(a);
   return 'k' + Array.from(a, (x) => (x % 36).toString(36)).join('');
 }
-function genPw(role) {
-  const al = 'abcdefghjkmnpqrstuvwxyz23456789';
-  const a = new Uint8Array(minPw(role) + 2); crypto.getRandomValues(a);
-  return Array.from(a, (x) => al[x % al.length]).join('');
-}
-
 const photoUrl = (id) => '/api/photos/' + id;
 const PHONE_RE = /^[0-9+()\-\s]*$/;
 function ageText(b) {
@@ -151,8 +152,6 @@ function loadDraft() {
   draftHere = s ? s.present !== false : true;
 }
 let uploading = 0;
-let freshC = {}, coachSure = null;
-let fresh = {}; // только что созданные пароли (kidId -> пароль), живут до перезагрузки
 let toastT;
 function toast(t, ms) {
   const e = $('#toast'); e.textContent = t; e.classList.add('on');
@@ -162,22 +161,27 @@ function toast(t, ms) {
 /* ---------- сервер ---------- */
 async function api(method, url, body) {
   const opt = { method, credentials: 'same-origin', headers: {} };
+  const tag = state.tag;
+  if (tag) opt.headers['X-Diary-Session'] = tag;
   if (method !== 'GET') { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body || {}); }
   let r;
   try { r = await fetch(url, opt); } catch { throw Object.assign(new Error(T('Нет связи с сервером')), { status: 0 }); }
   let j = null;
   try { j = await r.json(); } catch { /* пусто */ }
+  if (tag && tag !== state.tag) throw Object.assign(new Error(T('Нужен вход')), {status: 409});
+  if (tag && r.status === 401) clearSession();
   if (!r.ok) throw Object.assign(new Error(T((j && j.error) || 'Ошибка {n}', { n: r.status })), { status: r.status, data: j });
   return j;
 }
 function applyServer(j) {
+  state.photoKids = j.photoKids || [];
+  state.storedPhotos = !!j.storedPhotos;
+  state.tag = j.tag;
   if (j.role === 'coach') {
-    fresh = {}; freshC = {};
-    for (const p of j.parents) if (p.password) fresh[p.kidId] = p.password;
-    for (const c of (j.coaches || [])) if (c.password) freshC[c.login] = c.password;
+    state.contacts = j.contacts || [];
     Object.assign(state, { kids: j.kids, groups: j.groups, kom: j.kom, parents: j.parents, rev: j.rev, coaches: j.coaches || [], session: { role: 'coach', login: j.login, admin: !!j.admin } });
   } else {
-    Object.assign(state, { kids: [j.kid], groups: j.group ? [j.group] : [], kom: {}, parents: [], session: { role: 'parent', kidId: j.kid.id } });
+    Object.assign(state, { kids: [j.kid], groups: j.group ? [j.group] : [], kom: {}, parents: [], coaches: [], contacts: [], session: { role: 'parent', kidId: j.kid.id, login: j.login } });
     state.active = 0;
   }
   if (!(state.active >= 0 && state.active < state.kids.length)) state.active = 0;
@@ -188,7 +192,7 @@ const loadState = async () => applyServer(await api('GET', '/api/state'));
 let dirty = false, pushing = null, saveT = null, cst = 'ok';
 function setCst(s) {
   if (s) cst = s;
-  const e = $('#cst');
+  const e = $('#cst'); e.dataset.mode = cst;
   const coach = state.session && state.session.role === 'coach';
   e.hidden = !coach;
   if (coach) e.textContent = T({ ok: 'Сохранено', wait: 'Сохраняю…', err: 'Не сохранено, нажми, чтобы повторить' }[cst]);
@@ -200,7 +204,7 @@ function save() {
 }
 async function flush() {
   clearTimeout(saveT);
-  if (pushing) await pushing;
+  if (pushing && !await pushing) return false;
   if (!dirty) return true;
   dirty = false;
   pushing = (async () => {
@@ -213,21 +217,79 @@ async function flush() {
         toast(T('Данные изменились на другом устройстве — обновил. Повтори действие.'), 4000);
         render(); return false;
       }
-      if (e.status === 401) { state.session = null; render(); return false; }
+      if (e.status === 401) { clearSession(); return false; }
       dirty = true; setCst('err'); return false;
     }
   })();
   const ok = await pushing;
   pushing = null;
   if (ok && dirty) return flush();
-  if (ok) setCst('ok');
+  if (ok || !dirty) setCst('ok');
   return ok;
 }
+const photosOn = c => state.photoKids?.includes(c.id);
+function remember() { try { return localStorage.getItem('gym-prefs') === 'yes'; } catch { return false; } }
 function openLegal(kind) {
-  $('#legalDlg').dataset.kind = kind;
-  $('#legalTitle').textContent = T(kind === 'terms' ? 'Условия использования' : 'Политика данных');
-  $('#legalBody').innerHTML = LEGAL[kind][lang] || LEGAL[kind].ru;
-  if (!$('#legalDlg').open) $('#legalDlg').showModal();
+  const box = $('#legalBody'), dlg = $('#legalDlg'), op = status.operator || {};
+  const labels = {privacy:T('Политика данных'),terms:T('Условия использования'),photos:T('Фото и данные'),cookies:'Cookies',imprint:'Impressum'};
+  dlg.dataset.kind = kind;
+  $('#legalTitle').textContent = labels[kind];
+  box.innerHTML = legalText()[kind];
+  const add = (tag, text, click) => {
+    const el = document.createElement(tag); el.textContent = text;
+    if (click) { el.className='btn sec'; el.onclick=click; }
+    box.append(el); return el;
+  };
+  if (kind==='cookies') {
+    const label=add('label',' '+tr('Запомнить язык и тему','Remember language and theme','Sprache und Design speichern'));
+    const input=document.createElement('input'); input.type='checkbox'; input.checked=remember(); label.prepend(input);
+    input.onchange=()=>{
+      try {
+        if(input.checked) {
+          localStorage.setItem('gym-prefs','yes'); localStorage.setItem('gym-lang',lang); localStorage.setItem('gym-season',season);
+        } else for(const key of ['gym-prefs','gym-lang','gym-season']) localStorage.removeItem(key);
+      } catch { input.checked=remember(); add('p',tr('Хранилище недоступно','Storage unavailable','Speicher nicht verfügbar')); }
+    };
+  }
+  if (kind==='photos' && state.session?.role==='parent') {
+    const kid=state.kids[0];
+    const photoAction = (allow,caption) => {
+    const action=add('button',caption,async()=>{
+      if (!allow && !confirm(tr('Удалить все фото ребёнка без возможности восстановления в дневнике?','Permanently remove all photos from the diary?','Alle Fotos dauerhaft aus dem Tagebuch löschen?'))) return;
+      action.disabled=true;
+      try {
+        await api('PUT','/api/me/photos',{allow,kidId:kid.id,notice:'photos-1'});
+        await loadState(); dlg.close(); render();
+        toast(allow?tr('Фото разрешены','Photos enabled','Fotos erlaubt'):tr('Фото удалены','Photos deleted','Fotos gelöscht'));
+      } catch(err){action.disabled=false;add('p',err.message);}
+    });
+    };
+    if (!photosOn(kid)) photoAction(true,tr('Разрешить фото','Allow photos','Fotos erlauben'));
+    if (photosOn(kid)) photoAction(false,tr('Отозвать согласие и удалить фото','Withdraw and delete photos','Widerrufen und Fotos löschen'));
+    else if (state.storedPhotos) photoAction(false,tr('Удалить старые фото','Delete existing photos','Vorhandene Fotos löschen'));
+    add('button',tr('Скачать записи без фото и чатов (JSON)','Download entries without photos or chats (JSON)','Einträge ohne Fotos und Chats laden (JSON)'),()=>{
+      const link=document.createElement('a');
+      link.href=URL.createObjectURL(new Blob([JSON.stringify(kid,(k,v)=>['photos','avatar'].includes(k)?undefined:v,2)],{type:'application/json'}));
+      link.download='RSG-diary.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+    });
+    add('button',labels.privacy,()=>openLegal('privacy'));
+  }
+  if (kind==='privacy'||kind==='imprint') {
+    if(kind==='privacy'){
+      if(op.privacy) add('p',op.privacy);
+      add('button','Cookies',()=>openLegal('cookies'));
+      add('h4',tr('Оператор','Controller','Verantwortlicher'));
+    }
+    for (const val of [op.name,op.address,op.details,op.email]) if(val) add('p',val);
+    if(!op.name||!op.address||!op.email||!op.privacy) add('p',tr('Черновик. Клуб ещё не заполнил все сведения. По вопросам данных обратитесь к главному тренеру.','Draft. Club information incomplete. Contact the head coach about your data.','Entwurf. Vereinsangaben unvollständig. Bei Datenschutzfragen wenden Sie sich an die Trainingsleitung.'));
+    if (/^[\w.+-]+@[\w.-]+\.[a-z]{2,}$/i.test(op.email)) {
+      const link=add('a',tr('Запросить удаление по почте','Request deletion by email','Löschung per E-Mail anfragen'));
+      link.href='mailto:'+op.email+'?subject='+encodeURIComponent(tr('Запрос на удаление данных','Data deletion request','Bitte um Datenlöschung'));
+    }
+  }
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop=box.scrollTop=0;
+  $('#legalTitle').tabIndex=-1; $('#legalTitle').focus();
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-legal]');
@@ -237,34 +299,37 @@ $('#legalClose').onclick = () => $('#legalDlg').close();
 
 // оформление: 'auto' — сезон по текущему месяцу, 'def' — как было, без сезона
 let season = (() => {
-  try { if (localStorage.getItem('gym-season') === 'def') return 'def'; } catch { /* без хранилища */ }
+  try { if (remember() && localStorage.getItem('gym-season') === 'def') return 'def'; } catch { /* без хранилища */ }
   return 'auto';
 })();
 function applySeason() {
   const key = season === 'auto' ? byDate() : season;
   document.documentElement.dataset.season = key;
-  const h = document.querySelector('header');
-  h.querySelector('.sezd')?.remove();
-  if (SEASONS[key].emo.length) h.insertAdjacentHTML('afterbegin', seaDecor(key));
+  document.querySelector('meta[name=theme-color]').content = state.session ? getComputedStyle(document.documentElement).getPropertyValue('--wash').trim() : '#fffbf9';
   const chip = $('#schip');
-  chip.hidden = season === 'def';
-  chip.textContent = season === 'def' ? '' : T(SEASONS[key].chip);
+  chip.hidden = false;
+  chip.textContent = season === 'def' ? T('Без сезона') : T(SEASONS[key].chip);
+  chip.title = T(season === 'def' ? 'Сезонное' : 'Без сезона');
+  chip.onclick = () => setSeason(season === 'def' ? 'auto' : 'def');
   if ($('#fsea').innerHTML) $('#fsea').innerHTML = seaBar(season);
   if (!$('#menu').hidden) renderMenu();
+  if (!$('#kmenu').hidden && state.session) renderKeys();
 }
 function setSeason(v) {
   if ((v !== 'auto' && v !== 'def') || v === season) return;
   season = v;
-  try { localStorage.setItem('gym-season', v); } catch { /* без хранилища */ }
+  try { if (remember()) localStorage.setItem('gym-season', v); } catch { /* без хранилища */ }
   applySeason();
 }
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-sea]'); if (b) setSeason(b.dataset.sea); });
 
 function setLang(l) {
-  if (!LANGS[l] || l === lang) return;
+  if (!LANGS[l] || l === lang || busy) return;
+  const fields = [...document.querySelectorAll('#auth input')].map(e => [e.id,e.value]);
   lang = l;
-  try { localStorage.setItem('gym-lang', l); } catch { /* без хранилища */ }
+  try { if (remember()) localStorage.setItem('gym-lang', l); } catch { /* без хранилища */ }
   applyStatic(); applySeason(); render();
+  for (const [id,val] of fields) if (document.getElementById(id)) document.getElementById(id).value = val;
   if ($('#legalDlg').open) openLegal($('#legalDlg').dataset.kind || 'privacy');
   if (!$('#menu').hidden) renderMenu();
   if (!$('#kmenu').hidden) renderKeys();
@@ -279,7 +344,11 @@ function render() {
   const sess = state.session;
   document.querySelector('main').hidden = !sess;
   $('#burger').hidden = !sess || sess.role !== 'coach';
-  $('#keys').hidden = !sess || sess.role !== 'coach';
+  $('header').hidden = !sess;
+  $('#keys').hidden = !sess;
+  document.body.dataset.role = sess?.role || 'guest';
+  $('#keys').setAttribute('aria-label', T(sess?.admin ? 'Доступы' : 'Мой аккаунт'));
+  for (const b of document.querySelectorAll('.hb button')) b.title = b.getAttribute('aria-label');
   $('#logout').hidden = !sess;
   $('#bell').hidden = !sess || sess.role !== 'coach';
   $('#chatBtn').hidden = !sess;
@@ -288,6 +357,10 @@ function render() {
   setCst();
   updateBadges();
   if (!sess) { renderAuth(); return; }
+  $('#auth').replaceChildren();
+  if (!$('.silk')) $('.intro').insertAdjacentHTML('beforeend', `<div class="silk" aria-hidden="true">
+    <svg viewBox="0 0 1000 140" preserveAspectRatio="none"><path fill="currentColor" d="M-20 92 Q120 170 320 107 T655 94 T1020 48 L1020 58 Q851 166 655 101 T320 110 T-20 102Z"/><path d="M-10 115 Q140 185 345 112 T652 111 T1010 67" stroke="currentColor" fill="none"/></svg>
+    <span class="pose solo"></span><span class="pose ring"></span><b>✦</b><b>✧</b><b>✦</b></div>`);
   const k = state.kids;
   const isP = sess.role === 'parent';
   if (isP) state.active = 0;
@@ -295,16 +368,19 @@ function render() {
   const inG = (c) => state.group === 'all' || (state.group === 'none' ? !c.gid : c.gid === state.group);
   const vis = isP ? [0] : k.map((c, i) => i).filter((i) => inG(k[i])).sort((a, b) => byName(k[a].name, k[b].name));
   if (!vis.includes(state.active)) state.active = vis[0] ?? 0;
-  const curG = state.groups.find((g) => g.id === state.group);
-  $('#gname').textContent = isP ? T('Кабинет родителя') : T('Группа: {g}', { g: gnTitle(true) }) + (curG && curG.coaches && curG.coaches.length ? ' · ' + T('Тренеры: {c}', { c: curG.coaches.join(', ') }) : '');
+  const role = isP ? 'Родитель' : isAdmin() ? 'Главный тренер' : 'Тренер';
+  $('#who').textContent = T(role) + ' · ' + sess.login;
+  $('#gname').textContent = isP ? T('Дневник тренировок') : gnTitle(true);
+  $('#view').className = isP ? 'family' : state.view;
   $('#hlang').innerHTML = langBar();
-  $('#fsea').innerHTML = isP ? seaBar(season) : '';
+  $('#fsea').innerHTML = '';
   $('#seg').hidden = isP;
   $('#seg').innerHTML = `<button data-view="kids" class="${state.view === 'kids' ? 'on' : ''}">${ic('bow', 'hi fl')}${T('Дети')}</button><button data-view="rank" class="${state.view === 'rank' ? 'on' : ''}">${ic('crown', 'hi')}${T('Рейтинг месяца')}</button>`;
   if (!isP && state.view === 'rank') { $('#tabs').innerHTML = ''; renderRank(vis); return; }
-  $('#tabs').innerHTML = isP ? '' : vis.map((i) => `<button class="tab ${i === state.active ? 'on' : ''}" data-i="${i}"><span>${esc(k[i].name)}</span>${sessOn(k[i], todayStr()) ? '<i class="ok"></i>' : ''}</button>`).join('') + `<button class="tab add" id="addBtn">${T('Добавить')}</button>`;
+  const canAdd = !isP && (isAdmin() || state.groups.length);
+  $('#tabs').innerHTML = isP ? '' : vis.map((i) => `<button class="tab ${i === state.active ? 'on' : ''}" data-i="${i}"><span>${esc(k[i].name)}</span>${sessOn(k[i], todayStr()) ? '<i class="ok"></i>' : ''}</button>`).join('') + (canAdd ? `<button class="tab add" id="addBtn">＋ ${T('Добавить')}</button>` : '');
   const v = $('#view');
-  if (!k.length || !vis.length) { v.innerHTML = `<div class="card">${emptyBox(T('В этой группе пока никого. Нажми «Добавить».'))}</div>`; return; }
+  if (!k.length || !vis.length) { v.innerHTML = `<div class="card">${emptyBox(T(canAdd ? 'В этой группе пока никого. Нажми «Добавить».' : 'Главный тренер ещё не назначил вам группу.'))}</div>`; return; }
   const c = k[state.active];
   if (c.id !== lastKid) { lastKid = c.id; draftDate = todayStr(); loadedKey = null; }
   if (!draftDate) draftDate = todayStr();
@@ -318,24 +394,25 @@ function render() {
   const prog = next ? Math.round((total - lvl[0]) / (next[0] - lvl[0]) * 100) : 100;
   const gname = (state.groups.find((g) => g.id === c.gid) || { name: T('Без группы') }).name;
   v.innerHTML = `
-  ${isP ? '' : `<div class="card">
+  ${isP ? '' : `<div class="card training">
     <h3>${ic('star', 'hi fl')}${T('Оценить тренировку')} · ${esc(c.name)}</h3>
-    <input type="date" id="date" value="${draftDate}">
+    <input type="date" id="date" aria-label="${tr('Дата тренировки','Training date','Trainingsdatum')}" value="${draftDate}">
     ${rated ? `<div class="done">${draftDate === todayStr() ? T('Сегодня уже оценена, можно изменить') : T('На {d} уже оценена, можно изменить', { d: fmt(draftDate) })}</div>` : ''}
     <label class="row here${draftHere ? ' on' : ''}" style="cursor:pointer;flex-wrap:nowrap"><span>${hereMark(draftHere)}</span><input type="checkbox" class="sw" id="here" ${draftHere ? 'checked' : ''}></label>
-    <div id="crits" ${draftHere ? '' : 'hidden'}>${CRITERIA.map((cr) => `<div class="row"><span><em class="cem">${cr.e}</em>${T(cr.name)}</span>
-      <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${i}">${ic('star')}</button>`).join('')}</div></div>`).join('')}</div>
-    <div class="row" style="border:0"><button class="btn sec" id="phBtn" type="button" style="margin:0;width:auto;padding:11px 16px">${T('Добавить фото')}</button><span class="up" id="upl"></span></div>
-    <div class="thumbs" id="dph">${draftThumbs()}</div>
-    <input type="text" id="note" placeholder="${T('Комментарий (необязательно)')}" maxlength="120" value="${esc(draftNote)}">
+    <div id="crits" ${draftHere ? '' : 'hidden'}>${CRITERIA.map((cr) => `<div class="row"><span>${charm(({eff:2,toes:5,tech:13,conc:12})[cr.id])}${T(cr.name)}</span>
+      <div class="stars" data-c="${cr.id}">${[1, 2, 3, 4, 5].map((i) => `<button class="star ${i <= (draft[cr.id] || 0) ? 'f' : ''}" data-v="${i}" aria-label="${T(cr.name)} · ${i}">${ic('star')}</button>`).join('')}</div></div>`).join('')}</div>
+    <div class="row" style="border:0"><button class="btn sec" id="phBtn" ${photosOn(c)?'':'disabled'} type="button" style="margin:0;width:auto;padding:11px 16px">${ic('camera')}${T(photosOn(c)?'Добавить фото':'Фото доступны после согласия родителя')}</button><span class="up" id="upl"></span></div>
+    <div class="thumbs" id="dph">${photosOn(c)?draftThumbs():''}</div>
+    <input type="text" id="note" aria-label="${T('Комментарий (необязательно)')}" placeholder="${T('Комментарий (необязательно)')}" maxlength="120" value="${esc(draftNote)}">
+    <button class="instant" id="quickStk" type="button">${charm(0)}${charm(6)}${charm(12)}<strong>${T('Наклейки')}</strong><span>${(c.stickers||[]).length} / 16</span>${ic('right')}</button>
     <button class="btn" id="saveS">${T(rated ? 'Обновить оценки' : 'Сохранить оценки')}</button>
   </div>`}
-  <div class="card">
+  <div class="card profile">
     <div class="top">
       ${avatarHtml(c, isP)}
-      <div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="lvl main">🌱 ${T(lvl[1])}</div>
-        ${isP ? `<div class="lvl">${esc(gname)}</div>${trainers(state.groups.find((g) => g.id === c.gid)) ? `<div class="lvl">${esc(T('Тренеры: {c}', { c: trainers(state.groups.find((g) => g.id === c.gid)) }))}</div>` : ''}` : `<select class="sel" id="kg">${isAdmin() ? `<option value="">${T('Без группы')}</option>` : ''}${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
-      ${isP ? '' : `<button class="btn ghost" id="del">${T('удалить')}</button>`}
+      <div style="flex:1;min-width:0"><h2>${esc(c.name)}</h2><div class="lvl main">${T(lvl[1])}</div>
+        ${!isAdmin() ? `<div class="lvl">${esc(gname)}</div>${trainers(state.groups.find((g) => g.id === c.gid)) ? `<div class="lvl">${esc(T('Тренеры: {c}', { c: trainers(state.groups.find((g) => g.id === c.gid)) }))}</div>` : ''}` : `<select class="sel" id="kg">${isAdmin() ? `<option value="">${T('Без группы')}</option>` : ''}${state.groups.map((g) => `<option value="${esc(g.id)}" ${c.gid === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>`}</div>
+      ${!isAdmin() ? '' : `<button class="btn ghost" id="del">${T('удалить')}</button>`}
     </div>
     <div class="stats">
       <div class="stat"><b>${total}</b><span>${T('звёзд всего')}</span></div>
@@ -345,26 +422,42 @@ function render() {
     ${next ? `<div class="prog"><div class="pl">${T('До уровня «{l}» ещё {s}', { l: T(next[1]), s: starsText(next[0] - total) })}</div>
       <div class="pb"><i style="width:${prog}%"></i></div></div>` : `<div class="prog"><div class="pl" style="color:var(--accent)">${T('Максимальный уровень')}</div></div>`}
   </div>
+  ${monthCard(c)}
   ${awardsCard(c, isP)}
+  ${isP ? `<button type="button" class="btn sec" data-legal="photos">${ic('camera')} ${T('Фото и данные')}</button>` : ''}
   ${infoCard(c, isP)}
-  ${isP ? '' : accessCard(c)}
-  <div class="card">
+  ${isAdmin() ? accessCard(c) : ''}
+  <div class="card history">
     <h3>${ic('heart', 'hi fl')}${T('История')}</h3>
     ${c.sessions.length ? [...c.sessions].reverse().map((s, ri) => {
       const i = c.sessions.length - 1 - ri;
       return `<div class="hist"><div class="hh"><b>${fmt(s.date)}</b>${s.present === false ? `<span class="badge end">${T('не была')}</span>` : starsRO(sum(s) / CRITERIA.length)}</div>
       <div class="crit">${s.present === false ? '' : CRITERIA.map((cr) => T(cr.name) + ' ' + s.r[cr.id]).join(' · ')}</div>
       ${s.note ? `<div class="note">${esc(s.note)}</div>` : ''}
-      ${(s.photos || []).length ? `<div class="thumbs">${s.photos.map((id) => `<img class="thumb" loading="lazy" data-full="${id}" src="${photoUrl(id)}" alt="${T('Фото тренировки')}">`).join('')}</div>` : ''}
+      ${photosOn(c) && (s.photos || []).length ? `<div class="thumbs">${s.photos.map((id) => `<img class="thumb" role="button" tabindex="0" loading="lazy" data-full="${id}" src="${photoUrl(id)}" alt="${T('Фото тренировки')}">`).join('')}</div>` : ''}
       ${isP ? '' : `<button class="btn ghost" data-rm="${i}">${T('убрать')}</button>`}</div>`;
     }).join('') : emptyBox(T('Пока нет оценок'))}
   </div>`;
 }
 
-const hereMark = (on) => (on ? '✅ ' : '⬜ ') + T('Была на тренировке');
+function monthCard(c) {
+  const month = state.month, prev = shiftMonth(month, -1);
+  const score = m => c.sessions.filter(x => x.date.startsWith(m) && x.present !== false)
+    .reduce((acc, x) => acc + sum(x), 0);
+  const total = score(month), before = score(prev);
+  const name = m => new Date(m + '-01T00:00').toLocaleDateString(LOC(), { month: 'long', year: 'numeric' });
+  return `<div class="card comparison"><div class="mo">
+    <button class="mb" data-mo="-1" aria-label="${T('Назад')}">${ic('left')}</button>
+    <h2>${name(month)}</h2>
+    <button class="mb" data-mo="1" aria-label="${T('Вперёд')}" ${month >= todayStr().slice(0,7) ? 'disabled' : ''}>${ic('right')}</button></div>
+    <div class="monthScore">${ic('star', 'hi fl')}${starsText(total)} ${before ? `<span>${total > before ? '+' : ''}${total - before}</span>` : ''}</div>
+    <div class="note">${name(prev)} · ${starsText(before)}</div>
+  </div>`;
+}
+const hereMark = () => T('Была на тренировке');
 function avatarHtml(c, isP) {
-  const inner = c.avatar ? `<img src="${photoUrl(c.avatar)}" alt="">` : esc(c.name[0].toUpperCase());
-  return isP ? `<div class="ava">${inner}</div>`
+  const inner = photosOn(c) && c.avatar ? `<img src="${photoUrl(c.avatar)}" alt="">` : esc(c.name[0].toUpperCase());
+  return isP || !photosOn(c) ? `<div class="ava">${inner}</div>`
     : `<button class="ava avab" id="avBtn" aria-label="${T('Сменить фото ребёнка')}">${inner}<span class="cam">${ic('camera')}</span></button>`;
 }
 function infoCard(c, isP) {
@@ -374,18 +467,18 @@ function infoCard(c, isP) {
     if (c.birth) rows.push([T('Дата рождения'), fmt(c.birth) + ' ' + new Date(c.birth + 'T00:00').getFullYear() + (ageText(c.birth) ? ' · ' + ageText(c.birth) : '')]);
     if (c.parent) rows.push([T('Родитель'), esc(c.parent)]);
     if (phone) rows.push([T('Телефон'), esc(phone)]);
-    return rows.length ? `<div class="card"><h3>${ic('flower', 'hi fl')}${T('О ребёнке')}</h3>` + rows.map((r) => `<div class="irow"><span>${r[0]}</span><span>${r[1]}</span></div>`).join('') + '</div>' : '';
+    return rows.length ? `<div class="card details"><h3>${ic('flower', 'hi fl')}${T('О ребёнке')}</h3>` + rows.map((r) => `<div class="irow"><span>${r[0]}</span><span>${r[1]}</span></div>`).join('') + '</div>' : '';
   }
-  return `<div class="card"><h3>${ic('flower', 'hi fl')}${T('О ребёнке')}</h3>
-    <div class="lab" style="margin-top:0">${T('Имя')}</div><input type="text" id="iName" value="${esc(c.name)}" maxlength="40">
-    <div class="lab">${T('Дата рождения')}${c.birth && ageText(c.birth) ? ' · ' + ageText(c.birth) : ''}</div><input type="date" id="iBirth" value="${esc(c.birth || '')}">
-    <div class="lab">${T('Имя родителя')}</div><input type="text" id="iParent" value="${esc(c.parent || '')}" maxlength="60">
-    <div class="lab">${T('Телефон родителя')}${phone ? ` · <a class="lnk" href="tel:${esc(phone.replace(/[^0-9+]/g, ''))}">${T('позвонить')}</a>` : ''}</div><input type="tel" id="iPhone" value="${esc(phone)}" maxlength="30">
-    ${c.avatar ? `<button class="btn ghost" id="avRm" style="margin-top:14px">${T('убрать фото профиля')}</button>` : ''}
+  return `<div class="card details"><h3>${ic('flower', 'hi fl')}${T('О ребёнке')}</h3>
+    <div class="lab" style="margin-top:0">${T('Имя')}</div><input type="text" id="iName" aria-label="${T('Имя')}" value="${esc(c.name)}" maxlength="40">
+    <div class="lab">${T('Дата рождения')}${c.birth && ageText(c.birth) ? ' · ' + ageText(c.birth) : ''}</div><input type="date" id="iBirth" aria-label="${T('Дата рождения')}" value="${esc(c.birth || '')}">
+    <div class="lab">${T('Имя родителя')}</div><input type="text" id="iParent" aria-label="${T('Имя родителя')}" value="${esc(c.parent || '')}" maxlength="60">
+    <div class="lab">${T('Телефон родителя')}${phone ? ` · <a class="lnk" href="tel:${esc(phone.replace(/[^0-9+]/g, ''))}">${T('позвонить')}</a>` : ''}</div><input type="tel" id="iPhone" aria-label="${T('Телефон родителя')}" value="${esc(phone)}" maxlength="30">
+    ${photosOn(c) && c.avatar ? `<button class="btn ghost" id="avRm" style="margin-top:14px">${T('убрать фото профиля')}</button>` : ''}
   </div>`;
 }
 function draftThumbs() {
-  return draftPhotos.map((id, i) => `<div class="tb"><img class="thumb" data-full="${id}" src="${photoUrl(id)}" alt=""><button class="x" data-dx="${i}" aria-label="${T('Убрать фото')}">${ic('close')}</button></div>`).join('');
+  return draftPhotos.map((id, i) => `<div class="tb"><img class="thumb" role="button" tabindex="0" data-full="${id}" src="${photoUrl(id)}" alt="${T('Фото тренировки')}"><button class="x" data-dx="${i}" aria-label="${T('Убрать фото')}">${ic('close')}</button></div>`).join('');
 }
 function refreshDraft() {
   const d = $('#dph'); if (d) d.innerHTML = draftThumbs();
@@ -400,77 +493,112 @@ function gnTitle(cap) {
 
 /* ---------- доступ родителя ---------- */
 function accessCard(c) {
-  const p = state.parents.find((x) => x.kidId === c.id);
-  const attrs = 'maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
-  return `<div class="card"><h3>${ic('key', 'hi')}${T('Доступ родителя')}</h3>` + (p
-    ? `<div style="font-size:15px">${T('Логин: ')}<b>${esc(p.login)}</b></div>
-       ${fresh[c.id] ? `<div class="cred">${T('Пароль: ')}<b>${esc(fresh[c.id])}</b></div>` : ''}
-       <input type="text" id="pNew" placeholder="${T('Новый пароль (от {n} символов)', { n: minPw('parent') })}" ${attrs}>
-       <button class="btn ghost" id="pGenNew">${T('Придумать пароль')}</button>
-       <button class="btn sec" id="pPw">${T('Сменить пароль')}</button><button class="btn red" id="pDel">${T('Удалить доступ')}</button>`
-    : `<div class="note">${T('Родитель увидит только оценки своего ребёнка. Передай ему логин и пароль сам.')}</div>
-       <input type="text" id="pLogin" placeholder="${T('Логин')}" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-       <input type="text" id="pPass" placeholder="${T('Пароль (от {n} символов)', { n: minPw('parent') })}" ${attrs}>
-       <button class="btn ghost" id="pGen">${T('Придумать пароль')}</button>
-       <button class="btn" id="pAdd">${T('Создать доступ')}</button>`) + '</div>';
-}
-async function mkParent(c, l, p) {
-  if (!l || p.length < minPw('parent')) { toast(T('Нужны логин и пароль (от {n} символов)', { n: minPw('parent') })); return false; }
-  if (!(await flush())) { toast(T('Данные ещё не сохранены, попробуй позже')); return false; }
-  try {
-    await api('POST', '/api/parents', { kidId: c.id, login: l, password: p });
-    state.parents.push({ kidId: c.id, login: l }); fresh[c.id] = p;
-    render(); toast(T('Доступ создан. Логин: {l} · пароль: {p}', { l, p }), 8000); return true;
-  } catch (e) { toast(e.message, 3500); return false; }
+  const p = state.parents.find(x => x.kidId === c.id);
+  return `<div class="card access" id="access"><h3>${ic('key', 'hi')}${T('Доступ родителя')}</h3>
+    ${p ? `<b>${esc(p.login)}</b><div class="note">${T(p.pending ? 'Ожидает активации' : 'Аккаунт активен')}</div>
+    <button class="btn sec" id="pReset">${T(p.pending ? 'Новая ссылка' : 'Сбросить пароль')}</button>
+    <button class="btn red" id="pDel">${T('Удалить доступ')}</button>` :
+    `<p class="note">${T('Родитель задаст пароль по одноразовой ссылке.')}</p>
+    <input type="text" id="pLogin" placeholder="${T('Логин родителя')}" maxlength="30" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <button class="btn" id="pAdd">${T('Пригласить родителя')}</button>`}</div>`;
 }
 
 /* ---------- вход ---------- */
 // какая страница входа открыта: родительская по умолчанию, тренерская — по кнопке
 let authRole = 'parent';
+let invite = null, authError = '', busy = false;
 function renderAuth() {
-  if (!ready) {
-    $('#auth').innerHTML = `<div class="authc"><div class="mark">RSG Star System</div><div class="sub">${T('Художественная гимнастика')}</div>
-      <div style="margin-top:26px"><div class="sk t" style="width:60%"></div><div class="sk b"></div><div class="sk b"></div></div></div>`;
-    return;
-  }
-  const first = status.setup;
+  const first = status.setup && !invite;
   const coachPage = authRole === 'coach';
-  const at = 'autocapitalize="none" autocorrect="off" spellcheck="false"';
-  $('#auth').innerHTML = `<span class="deco al">${gym('ribbon')}</span><span class="deco ar">${gym('balance')}</span>
-   <form class="authc" id="authForm"><div class="mark">RSG Star System</div><div class="sub">${T('Художественная гимнастика')}</div>
-   <h3>${T(first ? 'Создайте аккаунт тренера' : coachPage ? 'Вход для тренера' : 'Вход для родителей')}</h3>
-   <input type="text" id="aLogin" placeholder="${T('Логин')}" autocomplete="username" ${at}>
-   <input type="password" id="aPass" placeholder="${T('Пароль')}" ${at} autocomplete="${first ? 'new-password' : 'current-password'}">
-   ${first ? `<input type="password" id="aPass2" placeholder="${T('Повторите пароль')}" ${at} autocomplete="new-password">` : ''}
-   ${first && status.needCode ? `<input type="password" id="aCode" placeholder="${T('Код установки (из настроек сервера)')}" ${at} autocomplete="off">` : ''}
-   <div class="err" id="aErr"></div>
-   <button class="btn" type="submit">${T(first ? 'Создать и войти' : 'Войти')}</button>
-   <div class="note" style="margin-top:14px;text-align:center">${T(first ? 'Тренер создаёт доступ родителям в карточке ребёнка.'
-     : coachPage ? 'Тренер входит по своему логину и паролю.' : 'Логин и пароль выдаёт тренер.')}</div>
-   ${first ? '' : `<div class="aswitch"><button type="button" class="arole" data-arole="${coachPage ? 'parent' : 'coach'}">${T(coachPage ? 'Я родитель' : 'Я тренер')}</button></div>`}
-   ${langBar()}
-   <div class="foot" style="border:0;padding:18px 0 0;margin-top:10px"><button type="button" data-legal="privacy">${T('Политика данных')}</button><button type="button" data-legal="terms">${T('Условия использования')}</button></div></form>`;
+  const create = first || !!invite;
+  const role = invite?.role || (first ? 'coach' : authRole);
+  const title = first ? 'Главный тренер' : invite ? 'Создайте пароль' : coachPage ? 'Вход для тренера' : 'Вход для родителей';
+  const sub = first ? 'Настройте первый аккаунт клуба.' : invite ? (role === 'coach' ? 'Тренер' : 'Родитель')
+    : coachPage ? 'Группы, оценки и сообщения родителей' : 'Оценки, фото и сообщения от тренера';
+  function field(id, label, icon, placeholder, type = 'password', auto = 'new-password') {
+    const hidden = type === 'password';
+    return `<div class="field"><div class="fieldName"><label for="${id}">${T(label)}</label>
+      ${id === 'aPass' && !create ? `<button type="button" class="helpLink" aria-expanded="false" id="forgot">${T('Забыли пароль?')}</button>` : ''}</div>
+      <div class="inputIcon">${ic(icon)}<input type="${type}" id="${id}" name="${id}" placeholder="${esc(T(placeholder))}" autocomplete="${auto}"
+        ${id === 'aLogin' && invite ? `readonly value="${esc(invite.login)}"` : ''}
+        required maxlength="${hidden ? 100 : 30}" autocapitalize="none" spellcheck="false">
+        ${hidden ? `<button type="button" data-eye="${id}" aria-label="${T('Показать пароль')}">${ic('eye')}</button>` : ''}</div></div>`;
+  }
+  $('#auth').innerHTML = `
+    <div class="cover">
+      <div class="mast"><img src="/mark.svg" alt="" width="50" height="50"><span>RSG Star System</span></div>
+      <div class="coverTitle">${T('Художественная гимнастика')}</div>
+    </div>
+    <div class="authPanel">
+      <div class="locale">${ic('globe')}${langBar()}</div>
+      <div class="authCenter">
+      ${!ready ? '<div class="authc"><div class="sk h"></div><div class="sk b"></div><div class="sk b"></div></div>' :
+      `<form class="authc" id="authForm">
+        <div class="twinkle" aria-hidden="true"><i></i><i></i><i></i></div>
+        <h1>${T(title)}</h1>
+        <p class="lead">${T(sub)}</p>
+        ${field('aLogin', 'Логин', 'person', 'Введите логин', 'text', 'username')}
+        ${field('aPass', create ? 'Новый пароль' : 'Пароль', 'lock', create ? T('Не менее {n} символов', {n: minPw(role)}) : 'Введите пароль', 'password', create ? 'new-password' : 'current-password')}
+        ${create ? field('aPass2', 'Повторите пароль', 'lock', 'Повторите пароль') : ''}
+        ${first ? field('aCode','Код установки','key','Из настроек сервера','password','off') : ''}
+        <div class="hint" id="help" hidden>${T('Попросите главного тренера прислать новую ссылку. По ней вы сможете задать пароль.')}</div>
+        <div class="err" role="alert" id="aErr">${esc(T(authError))}</div>
+        <button class="btn primary" type="submit">${T(create ? 'Создать и войти' : 'Войти')}${ic('arrow')}</button>
+        ${first ? '' : `<div class="or">${T('или')}</div>
+          <button type="button" class="btn arole" data-arole="${coachPage || invite ? 'parent' : 'coach'}">${ic(invite || coachPage ? 'person' : 'medal')}${T(invite ? 'Вернуться ко входу' : coachPage ? 'Я родитель' : 'Я тренер')}</button>`}
+      </form>`}
+      </div>
+      <div class="foot"><button type="button" data-legal="privacy">${T('Политика данных')}</button><i></i><button type="button" data-legal="terms">${T('Условия использования')}</button><button type="button" data-legal="cookies">Cookies</button><button type="button" data-legal="imprint">Impressum</button></div>
+    </div>`;
 }
-const aErr = (t) => { const e = $('#aErr'); if (e) e.textContent = T(t); };
-$('#auth').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-arole]');
-  if (b) { authRole = b.dataset.arole; renderAuth(); }
+const aErr = (t) => { authError = t; const e = $('#aErr'); if (e) e.textContent = T(t); };
+$('#auth').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || busy) return;
+  if (b.dataset.arole) {
+    authRole = b.dataset.arole; authError = ''; invite = null;
+    history.replaceState(null, '', '/'); renderAuth();
+  } else if (b.id === 'forgot') {
+    $('#help').hidden = !$('#help').hidden;
+    b.setAttribute('aria-expanded', String(!$('#help').hidden));
+  } else if (b.dataset.eye) {
+    const input = document.getElementById(b.dataset.eye);
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    b.setAttribute('aria-label', T(show ? 'Скрыть пароль' : 'Показать пароль'));
+    b.innerHTML = ic(show ? 'eyeOff' : 'eye');
+  }
 });
-$('#auth').addEventListener('submit', async (e) => {
+$('#auth').addEventListener('submit', async e => {
   e.preventDefault();
-  const l = $('#aLogin').value.trim(), p = $('#aPass').value;
-  if (!l || !p) { aErr(T('Введите логин и пароль')); return; }
+  if (busy) return;
+  const login = $('#aLogin').value.trim(), password = $('#aPass').value;
+  if (!login || !password) return aErr('Введите логин и пароль');
+  if ($('#aPass2') && password !== $('#aPass2').value) return aErr('Пароли не совпадают');
+  busy = true;
+  const button = e.target.querySelector('[type=submit]');
+  button.disabled = true;
+  aErr('');
   try {
-    if (status.setup) {
-      if (p !== $('#aPass2').value) { aErr(T('Пароли не совпадают')); return; }
-      await api('POST', '/api/setup', { login: l, password: p, code: $('#aCode') ? $('#aCode').value : '' });
+    if (invite) {
+      await api('POST', '/api/invites/accept', { token: invite.token, password });
+      invite = null; history.replaceState(null, '', '/');
+    } else if (status.setup) {
+      await api('POST', '/api/setup', { login, password, code: $('#aCode').value });
       status.setup = false;
     } else {
-      await api('POST', '/api/login', { login: l, password: p, role: authRole });
+      await api('POST', '/api/login', { login, password, role: authRole });
     }
-    await loadState(); state.view = 'kids'; state.group = 'all'; loadedKey = null; lastKid = null; render(); schedule(0);
-  } catch (err) { aErr(err.message); }
+    await loadState(); state.view = 'kids'; selectDefaultGroup(); loadedKey = null; lastKid = null;
+    render(); schedule(0);
+  } catch (err) {
+    if (err.status === 410) { invite = null; history.replaceState(null, '', '/'); renderAuth(); }
+    aErr(err.message);
+  } finally { button.disabled = false; busy = false; }
 });
+function selectDefaultGroup() {
+  state.group = isCoach() && !isAdmin() && state.groups.length ? state.groups[0].id : 'all';
+}
 
 /* ---------- рейтинг за месяц ---------- */
 function shiftMonth(m, n) { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo - 1 + n, 1); return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
@@ -507,12 +635,13 @@ function renderRank(vis) {
   </div>
   <div class="card">${rows.length ? `<table class="rk"><tr><th>#</th><th>${T('Имя')}</th><th>${T('Звёзды')}</th><th>${T('Трен.')}</th><th></th></tr>
    ${rows.map((r, i) => `<tr><td>${i + 1}</td><td><b style="font-weight:500">${esc(r.c.name)}</b></td><td>${r.stars}</td><td>${r.n}/${total}</td>
-    <td><button class="cr ${king && king.id === r.c.id ? 'on' : ''}" data-crown="${esc(r.c.id)}" aria-label="${T('Гимнастка месяца')}">${ic('trophy')}</button></td></tr>`).join('')}</table>` : emptyBox(T('В этой группе пока нет детей'))}</div>`;
+    <td>${isAdmin() || state.group !== 'all' ? `<button class="cr ${king && king.id === r.c.id ? 'on' : ''}" data-crown="${esc(r.c.id)}" aria-label="${T('Гимнастка месяца')}">${ic('trophy')}</button>` : ''}</td></tr>`).join('')}</table>` : emptyBox(T('В этой группе пока нет детей'))}</div>`;
 }
 
 /* ---------- меню групп ---------- */
 let editG = null;
-function ovSync() { $('#ov').hidden = $('#menu').hidden && $('#kmenu').hidden && $('#bmenu').hidden; }
+function ovSync() { for(const [panel,btn] of [['menu','burger'],['kmenu','keys'],['bmenu','bell']]) $('#'+btn).setAttribute('aria-expanded',String(!$('#'+panel).hidden));
+  $('#ov').hidden = $('#menu').hidden && $('#kmenu').hidden && $('#bmenu').hidden; }
 function menuOpen(o) { $('#menu').hidden = !o; ovSync(); if (o) renderMenu(); }
 function renderMenu() {
   const k = state.kids, cnt = (id) => k.filter((c) => c.gid === id).length, none = k.filter((c) => !c.gid).length;
@@ -537,42 +666,95 @@ function openG(id) {
 }
 /* ---------- облачко доступов ---------- */
 function coachesHtml() {
-  const at = 'maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"';
-  const others = state.coaches.filter((c) => !c.admin);
-  return `<h5>${T('Тренеры')}</h5>`
-    + others.map((c) => `<div class="kr"><div class="kn"><b>${esc(c.login)}</b>${freshC[c.login] ? `<div class="cred">${esc(freshC[c.login])}</div>` : ''}</div>
-      ${freshC[c.login] ? `<button class="ge" data-ccopy="${esc(c.login)}" aria-label="${T('Копировать')}">${ic('copy')}</button>` : `<button class="ge" data-cgen="${esc(c.login)}" aria-label="${T('Новый пароль')}" title="${T('Новый пароль')}">${ic('refresh')}</button>`}
-      <button class="ge" data-cdel="${esc(c.login)}" aria-label="${T('Удалить')}"${coachSure === c.login ? ' style="color:var(--accent)"' : ''}>${ic('trash')}</button></div>`).join('')
-    + `<input type="text" id="cLogin" placeholder="${T('Логин тренера')}" maxlength="30" ${at.replace('maxlength="100" ', '')}>
-       <input type="text" id="cPass" placeholder="${T('Пароль (от {n} символов)', { n: minPw('coach') })}" ${at}>
-       <div class="row2"><button class="gnew" id="cGen" type="button" aria-label="${T('Новый пароль')}">${ic('refresh')}</button><button class="gnew" id="cAdd" type="button">${T('Добавить тренера')}</button></div>`;
+  const others = state.coaches.filter(c => !c.admin);
+  return `<h5>${T('Тренеры')}</h5>` + others.map(c => {
+    const groups = state.groups.filter(g => g.coaches?.includes(c.login)).map(g => esc(g.name)).join(', ');
+    return `<div class="kr"><div class="kn"><b>${esc(c.login)}</b><div class="cred mut">${groups || T('Без группы')}</div>
+      ${c.pending ? `<div class="pending">${T('Ожидает активации')}</div>` : ''}</div>
+      <button class="ge" data-reset="${esc(c.login)}" aria-label="${T('Новая ссылка')}" title="${T('Новая ссылка')}">${ic('refresh')}</button>
+      <button class="ge" data-cdel="${esc(c.login)}" aria-label="${T('Удалить')}">${ic('trash')}</button></div>`;
+  }).join('') + (state.groups.length ? `
+    <form id="newCoach"><input type="text" id="cLogin" required placeholder="${T('Логин тренера')}" maxlength="30" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <select id="cGroup" required aria-label="${T('Группа')}">${groupOptions(false)}</select>
+    <button class="btn" type="submit">${T('Пригласить тренера')}</button></form>`
+    : `<p class="note">${T('Сначала создайте группу.')}</p>`);
 }
-async function coachApi(method, url, body, ok) {
-  try { await api(method, url, body); await loadState(); ok && ok(); renderKeys(); }
-  catch (err) { toast(err.message, 3500); }
+function groupOptions(none) {
+  return (none ? `<option value="">${T('Без группы')}</option>` : '') + state.groups.map(g =>
+    `<option value="${esc(g.id)}" ${state.group === g.id ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
 }
 function kOpen(o) { $('#kmenu').hidden = !o; ovSync(); if (o) renderKeys(); }
 function renderKeys() {
-  const kids = [...state.kids].sort((a, b) => byName(a.name, b.name));
-  $('#kmenu').innerHTML = `<h4>${ic('key', 'hi')}${T('Доступы')}</h4>
-   <div class="kr"><div class="kn"><b>${T(state.session.admin ? 'Главный тренер' : 'Тренер')}</b><div class="cred">${esc(state.session.login)}</div></div></div>`
-  + (state.session.admin ? coachesHtml() : '')
-  + `<h5>${T('Родители')}</h5>`
-  + (kids.length ? kids.map((c) => {
-    const p = state.parents.find((x) => x.kidId === c.id);
-    return `<div class="kr"><div class="kn"><b data-open="${esc(c.id)}">${esc(c.name)}</b>
-      ${!p ? `<div class="cred mut">${T('нет доступа')}</div>` : `<div class="cred">${esc(p.login)}${fresh[c.id] ? ' · ' + esc(fresh[c.id]) : ''}</div>${fresh[c.id] ? '' : `<div class="cred mut">${T('пароль не сохранён — задай в карточке ребёнка')}</div>`}`}</div>
-      ${p && fresh[c.id] ? `<button class="ge" data-copy="${esc(c.id)}" aria-label="${T('Копировать')}">${ic('copy')}</button>` : ''}</div>`;
-  }).join('') : `<div class="cred mut" style="margin-top:8px">${T('Детей пока нет')}</div>`)
-  + `<button class="gnew" id="myPw">${T('Сменить мой пароль')}</button>`;
+  const kids = [...state.kids].sort((a,b) => byName(a.name,b.name));
+  const role = isAdmin() ? 'Главный тренер' : isCoach() ? 'Тренер' : 'Родитель';
+  $('#kmenu').innerHTML = `<h4>${ic('key','hi')}${T(isAdmin() ? 'Доступы' : 'Мой аккаунт')}</h4>
+    <div class="kn"><b>${esc(state.session.login)}</b><div class="note">${T(role)}</div></div>
+    <button class="btn sec" id="myPw">${T('Сменить мой пароль')}</button>`
+    + (isAdmin() ? coachesHtml() + `<h5>${T('Родители')}</h5>` +
+      (kids.length ? kids.map(c => {
+        const p = state.parents.find(x => x.kidId === c.id);
+        return `<button class="gb accountRow" data-open="${esc(c.id)}"><div>${esc(c.name)}
+          <small class="gt">${p ? esc(p.login) + (p.pending ? ' · ' + T('Ожидает активации') : '') : T('нет доступа')}</small></div>${ic('right')}</button>`;
+      }).join('') : `<div class="note">${T('Детей пока нет')}</div>`) : '')
+    + `<h5>${T('Оформление')}</h5>${seaBar(season)}`;
 }
+function confirmAccount(action, login, reset) {
+  const dlg = $('#actionDlg');
+  $('#confirmTitle').textContent = T(action) + ' · ' + login;
+  $('#confirmText').textContent = T(reset ? 'Текущий пароль и прежняя ссылка перестанут действовать. Все сеансы завершатся.' :
+    'Аккаунт и доступ к переписке будут удалены. Записи в дневнике останутся.');
+  $('#confirmYes').textContent = T(action);
+  dlg.returnValue = '';
+  dlg.showModal();
+  return new Promise(resolve => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok'), { once: true }));
+}
+
+let changingAccess = false;
+async function changeAccess(options, remove = false) {
+  if (!isAdmin() || changingAccess) return;
+  changingAccess = true;
+  try {
+    if (remove || options.reset) {
+      if (!await confirmAccount(remove ? 'Удалить доступ' : 'Новая ссылка', options.login, !remove)) return;
+    }
+    if (!await flush()) throw Error(T('Данные ещё не сохранены, попробуй позже'));
+    if (remove) {
+      await api('DELETE', options.role === 'parent' ? '/api/parents/' + options.kidId : '/api/coaches/' + encodeURIComponent(options.login));
+      toast(T('Доступ удалён'));
+    } else {
+      const j = await api('POST', '/api/invites', options);
+      $('#linkTitle').textContent = T('Приглашение') + ' · ' + j.login;
+      $('#linkDetails').textContent = T('Передайте ссылку лично. Она сработает один раз до {date}.', {date: new Date(j.expires).toLocaleString(LOC(), {dateStyle:'short', timeStyle:'short'})});
+      $('#inviteUrl').value = location.origin + '/#invite=' + j.token;
+      $('#linkCopy').textContent = T('Скопировать ссылку');
+      $('#linkDlg').showModal();
+    }
+    await loadState(); render();
+    if (!$('#kmenu').hidden) renderKeys();
+  } catch (err) { toast(err.message, 4000); }
+  finally { changingAccess = false; }
+}
+$('#linkCopy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('#inviteUrl').value);
+    $('#linkCopy').textContent = T('Скопировано');
+  } catch { $('#inviteUrl').select(); $('#linkCopy').textContent = T('Скопируйте выделенный текст'); }
+};
+$('#linkDone').onclick = () => $('#linkDlg').close();
+$('#linkDlg').onclose = () => { $('#inviteUrl').value = ''; };
 
 /* ---------- события ---------- */
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button'), t = b || e.target, id = t.id;
   const c = state.kids[state.active];
   if (t.closest('.tab[data-i]')) { state.active = +t.closest('.tab').dataset.i; render(); return; }
-  if (id === 'addBtn') { $('#newName').value = ''; $('#nBirth').value = ''; $('#nParent').value = ''; $('#nPhone').value = ''; $('#nLogin').value = ''; $('#nPass').value = ''; $('#dlg').showModal(); return; }
+  if (id === 'addBtn') {
+    $('#addForm').reset(); $('#addErr').textContent = '';
+    $('#nAccess').hidden = !isAdmin();
+    $('#nGroup').innerHTML = groupOptions(isAdmin());
+    $('#nBirth').max = todayStr();
+    $('#dlg').showModal(); return;
+  }
   if (t.classList.contains('star') && t.dataset.v) {
     draft[t.parentNode.dataset.c] = +t.dataset.v;
     t.parentNode.querySelectorAll('.star').forEach((s) => s.classList.toggle('f', +s.dataset.v <= +t.dataset.v)); return;
@@ -588,6 +770,7 @@ document.addEventListener('click', async (e) => {
     c.sessions.push({ date, present: here, r: here ? { ...draft } : {}, note: $('#note').value.trim(), photos: draftPhotos.slice() });
     c.sessions.sort((a, z) => a.date.localeCompare(z.date));
     const n = here ? sum({ r: draft }) : 0; draftDate = date; loadedKey = null; save(); render();
+    if (!await flush()) return;
     toast(here ? T(was ? 'Обновлено, {s}' : 'Сохранено, +{s}', { s: starsText(n) }) : T('Отмечено: не была')); return;
   }
   if (t.dataset.rm !== undefined) { c.sessions.splice(+t.dataset.rm, 1); loadedKey = null; save(); render(); return; }
@@ -599,7 +782,7 @@ document.addEventListener('click', async (e) => {
     } else { t.dataset.sure = 1; t.textContent = T('точно удалить?'); }
     return;
   }
-  if (id === 'stkAdd') { renderStickers(); $('#stkDlg').showModal(); return; }
+  if (id === 'stkAdd' || id === 'quickStk') { renderStickers(); $('#stkDlg').showModal(); return; }
   if (b && b.dataset.stk) {
     const set = new Set(c.stickers || []);
     if (set.has(b.dataset.stk)) set.delete(b.dataset.stk);
@@ -612,21 +795,11 @@ document.addEventListener('click', async (e) => {
   if (id === 'avRm') { c.avatar = null; save(); render(); toast(T('Фото профиля убрано')); return; }
   if (id === 'phBtn') { $('#fPhotos').click(); return; }
   if (t.dataset.dx !== undefined) { draftPhotos.splice(+t.dataset.dx, 1); refreshDraft(); return; }
-  if (t.classList.contains('thumb') && t.dataset.full) { $('#imgBig').src = photoUrl(t.dataset.full); $('#imgDlg').showModal(); return; }
-  if (id === 'pGen') { $('#pPass').value = genPw('parent'); return; }
-  if (id === 'pGenNew') { $('#pNew').value = genPw('parent'); return; }
-  if (id === 'pAdd') { await mkParent(c, $('#pLogin').value.trim(), $('#pPass').value.trim()); return; }
-  if (id === 'pDel') {
-    try { await api('DELETE', '/api/parents/' + c.id); state.parents = state.parents.filter((x) => x.kidId !== c.id); delete fresh[c.id]; render(); toast(T('Доступ удалён')); }
-    catch (err) { toast(err.message); }
-    return;
-  }
-  if (id === 'pPw') {
-    const p = $('#pNew').value.trim();
-    if (p.length < minPw('parent')) { toast(T('Пароль — минимум {n} символов', { n: minPw('parent') })); return; }
-    try { await api('PUT', '/api/parents/' + c.id + '/password', { password: p }); fresh[c.id] = p; render(); toast(T('Пароль изменён: {p}', { p }), 6000); }
-    catch (err) { toast(err.message); }
-    return;
+  if (t.classList.contains('thumb') && t.dataset.full) { $('#imgBig').alt = T('Фото тренировки'); $('#imgBig').src = photoUrl(t.dataset.full); $('#imgDlg').showModal(); return; }
+  if (id === 'pAdd') return changeAccess({role:'parent', kidId:c.id, login:$('#pLogin').value.trim()});
+  if (id === 'pDel' || id === 'pReset') {
+    const p = state.parents.find(x => x.kidId === c.id);
+    return changeAccess({role:'parent', kidId:c.id, login:p.login, reset:true}, id === 'pDel');
   }
   if (!b) return;
   if (b.dataset.view) { state.view = b.dataset.view; render(); }
@@ -681,68 +854,62 @@ document.addEventListener('change', async (e) => {
 });
 
 document.addEventListener('input', (e) => { if (e.target.id === 'note') draftNote = e.target.value; });
-$('#addForm').addEventListener('submit', async () => {
-  const n = $('#newName').value.trim(), l = $('#nLogin').value.trim(), p = $('#nPass').value.trim();
+$('#addForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const n = $('#newName').value.trim(), l = $('#nLogin').value.trim();
   if (!n) return;
   const ph = $('#nPhone').value.trim();
-  if (!PHONE_RE.test(ph)) { toast(T('Телефон: только цифры, +, пробелы, скобки и дефис'), 3000); return; }
+  if (!PHONE_RE.test(ph)) { $('#addErr').textContent = T('Телефон: только цифры, +, пробелы, скобки и дефис'); return; }
   const kid = {
-    id: rid(), name: n,
-    gid: (state.group !== 'all' && state.group !== 'none') ? state.group
-      : (isAdmin() ? null : (state.groups[0] || {}).id || null),
+    id: rid(), name: n, gid: $('#nGroup').value || null,
     birth: $('#nBirth').value || '', parent: $('#nParent').value.trim(), phone: ph, avatar: null, sessions: [],
   };
-  state.kids.push(kid); state.active = state.kids.length - 1; loadedKey = null; save(); render();
-  if (l || p) await mkParent(kid, l, p);
+  if (state.group !== 'all') state.group = kid.gid || 'none';
+  state.kids.push(kid); state.active = state.kids.length - 1; loadedKey = null;
+  $('#dlg').close(); save(); render();
+  if (l && isAdmin()) await changeAccess({role:'parent', kidId:kid.id, login:l});
 });
-$('#nGen').onclick = () => { $('#nPass').value = genPw('parent'); };
 $('#addCancel').onclick = () => $('#dlg').close();
 $('#imgClose').onclick = () => $('#imgDlg').close();
 ['#dlg', '#gdlg', '#stkDlg', '#pwDlg', '#outDlg', '#imgDlg', '#chatDlg', '#legalDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
 
+document.addEventListener('keydown',e=>{
+  if(e.target.matches('.thumb[data-full]') && ['Enter',' '].includes(e.key)){ e.preventDefault(); e.target.click(); }
+  if(e.key==='Escape' && !document.querySelector('dialog[open]')){
+    for(const [panel,btn] of [['menu','burger'],['kmenu','keys'],['bmenu','bell']]){
+      if(!$('#'+panel).hidden){ $('#ov').click(); $('#'+btn).focus(); break; }
+    }
+  }
+});
 $('#burger').onclick = () => { kOpen(false); bOpen(false); menuOpen($('#menu').hidden); };
 $('#keys').onclick = () => { menuOpen(false); bOpen(false); kOpen($('#kmenu').hidden); };
 $('#bell').onclick = () => { menuOpen(false); kOpen(false); bOpen($('#bmenu').hidden); };
-$('#ov').onclick = () => { $('#menu').hidden = true; $('#kmenu').hidden = true; $('#bmenu').hidden = true; $('#ov').hidden = true; };
+$('#ov').onclick = () => { $('#menu').hidden = true; $('#kmenu').hidden = true; $('#bmenu').hidden = true; ovSync(); };
 $('#menu').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.g) { state.group = b.dataset.g; menuOpen(false); render(); }
   else if (b.dataset.ge) openG(b.dataset.ge);
   else if (b.id === 'gNew') openG(null);
 });
-$('#kmenu').addEventListener('click', async (e) => {
-  const b = e.target.closest('button,[data-open]'); if (!b) return;
-  if (b.dataset.open) {
-    const i = state.kids.findIndex((c) => c.id === b.dataset.open); if (i < 0) return;
-    state.active = i; state.view = 'kids'; state.group = 'all'; kOpen(false); render();
-  } else if (b.dataset.gen) {
-    const p = genPw('parent');
-    try { await api('PUT', '/api/parents/' + b.dataset.gen + '/password', { password: p }); fresh[b.dataset.gen] = p; renderKeys(); }
-    catch (err) { toast(err.message); }
-  } else if (b.dataset.copy) {
-    const k = state.kids.find((c) => c.id === b.dataset.copy), pr = state.parents.find((x) => x.kidId === b.dataset.copy);
-    try { await navigator.clipboard.writeText(T('{k}\nЛогин: {l}\nПароль: {p}', { k: k.name, l: pr.login, p: fresh[k.id] })); toast(T('Скопировано')); }
-    catch { toast(T('Не удалось скопировать')); }
-  } else if (b.id === 'cGen') { $('#cPass').value = genPw('coach');
-  } else if (b.id === 'cAdd') {
-    const l = $('#cLogin').value.trim(), p = $('#cPass').value.trim();
-    if (!l || p.length < minPw('coach')) { toast(T('Нужны логин и пароль (от {n} символов)', { n: minPw('coach') })); return; }
-    await coachApi('POST', '/api/coaches', { login: l, password: p }, () => { freshC[l] = p; toast(T('Тренер добавлен. Логин: {l} · пароль: {p}', { l, p }), 8000); });
-  } else if (b.dataset.cgen) {
-    const p = genPw('coach'), l = b.dataset.cgen;
-    await coachApi('PUT', '/api/coaches/' + encodeURIComponent(l) + '/password', { password: p }, () => { freshC[l] = p; });
-  } else if (b.dataset.cdel) {
-    const l = b.dataset.cdel;
-    if (coachSure !== l) { coachSure = l; renderKeys(); return; }
-    coachSure = null;
-    await coachApi('DELETE', '/api/coaches/' + encodeURIComponent(l), null, () => { delete freshC[l]; toast(T('Тренер удалён')); });
-  } else if (b.dataset.ccopy) {
-    const l = b.dataset.ccopy;
-    try { await navigator.clipboard.writeText(T('{k}\nЛогин: {l}\nПароль: {p}', { k: T('Тренер'), l, p: freshC[l] })); toast(T('Скопировано')); }
-    catch { toast(T('Не удалось скопировать')); }
-  } else if (b.id === 'myPw') { kOpen(false); $('#oldP').value = ''; $('#newP').value = ''; $('#pwErr').textContent = ''; $('#pwDlg').showModal(); }
+$('#kmenu').addEventListener('submit', e => {
+  e.preventDefault();
+  changeAccess({role:'coach', login:$('#cLogin').value.trim(), gid:$('#cGroup').value});
 });
-
+$('#kmenu').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.open) {
+    const i = state.kids.findIndex(c => c.id === b.dataset.open); if (i < 0) return;
+    state.active = i; state.view = 'kids'; state.group = 'all'; kOpen(false); render();
+    $('#access')?.scrollIntoView({block:'center'});
+  } else if (b.dataset.reset || b.dataset.cdel) {
+    changeAccess({role:'coach', login:b.dataset.reset || b.dataset.cdel, reset:true}, !!b.dataset.cdel);
+  } else if (b.id === 'myPw') {
+    kOpen(false); $('#pwForm').reset();
+    $('#newP').placeholder = T('Новый пароль (от {n} символов)', {n:minPw(state.session.role)});
+    $('#pwErr').textContent = ''; $('#pwDlg').showModal();
+  }
+});
 $('#gCancel').onclick = () => $('#gdlg').close();
 $('#gForm').addEventListener('submit', (e) => {
   e.preventDefault(); const n = $('#gInput').value.trim(); if (!n) return;
@@ -759,10 +926,16 @@ $('#gDel').onclick = () => {
 };
 $('#gdlg').addEventListener('close', () => { const b = $('#gDel'); delete b.dataset.sure; b.textContent = T('Удалить группу'); });
 
+$('#pwDlg').onclose = () => $('#pwForm').reset();
 $('#pwCancel').onclick = () => $('#pwDlg').close();
 $('#pwForm').addEventListener('submit', async (e) => {
   e.preventDefault();
-  try { await api('PUT', '/api/me/password', { oldPassword: $('#oldP').value, password: $('#newP').value }); $('#pwDlg').close(); toast(T('Пароль изменён')); }
+  if ($('#repeatP').value !== $('#newP').value) { $('#pwErr').textContent = T('Пароли не совпадают'); return; }
+  try {
+    const changed = await api('PUT', '/api/me/password', { oldPassword: $('#oldP').value, password: $('#newP').value });
+    state.tag = changed.tag;
+    $('#pwDlg').close(); toast(T('Пароль изменён'));
+  }
   catch (err) { $('#pwErr').textContent = err.message; }
 });
 
@@ -770,21 +943,34 @@ $('#logout').onclick = () => { menuOpen(false); kOpen(false); bOpen(false); $('#
 $('#outNo').onclick = () => $('#outDlg').close();
 $('#outYes').onclick = async () => {
   $('#outDlg').close();
-  await flush();
-  try { await api('POST', '/api/logout'); } catch { /* всё равно выходим */ }
-  state.session = null; state.kids = []; state.parents = []; state.coaches = []; state.groups = []; state.kom = {}; fresh = {}; freshC = {}; coachSure = null; draft = {}; draftPhotos = []; loadedKey = null; lastKid = null;
-  try { status = await api('GET', '/api/status'); } catch { /* оставляем прежний */ }
-  render();
+  if (!await flush()) return;
+  try { await api('POST', '/api/logout'); clearSession(); }
+  catch (err) { toast(err.message, 3500); }
 };
-
+function clearSession() {
+  seen.clear(); $('#legalBody').replaceChildren();
+  clearTimeout(tickT); clearTimeout(saveT);
+  dirty = false; cst = 'ok'; authRole = 'parent'; authError = '';
+  for (const dlg of document.querySelectorAll('dialog[open]')) dlg.close();
+  for (const form of document.forms) form.reset();
+  for (const id of ['view','tabs','menu','kmenu','bmenu','chBody','chTitle','gname','who','gCoachList','nGroup','stkList','linkTitle','confirmTitle']) {
+    document.getElementById(id).replaceChildren();
+  }
+  clearTimeout(toastT); $('#toast').textContent = ''; $('#toast').classList.remove('on');
+  $('#imgBig').removeAttribute('src'); $('#inviteUrl').value = '';
+  menuOpen(false); bOpen(false); kOpen(false);
+  state = { session:null, kids:[], parents:[], groups:[], contacts:[], coaches:[], kom:{}, rev:0, active:0, group:'all', view:'kids', month:todayStr().slice(0,7) };
+  chat = { sum:{unread:0, threads:[]}, kidId:null, to:'', msgs:[], sig:'' };
+  draft = {}; draftPhotos = []; draftNote = ''; loadedKey = null; lastKid = null;
+  setBadge($('#chatN'),0); render();
+}
 
 /* ---------- напоминания о днях рождения ---------- */
-const SEEN_KEY = 'gym-seen';
+const seen = new Set();
 const ymd = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-function seenSet() { try { return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || '[]')); } catch { return new Set(); } }
+function seenSet() { return new Set(seen); }
 function markSeen(keys) {
-  const s = seenSet(); keys.forEach((k) => s.add(k));
-  try { localStorage.setItem(SEEN_KEY, JSON.stringify([...s].slice(-300))); } catch { /* без хранилища */ }
+  keys.forEach(k=>seen.add(k));
 }
 function birthdays() {
   const now = new Date(), today = new Date(now.getFullYear(), now.getMonth(), now.getDate()), out = [];
@@ -816,7 +1002,7 @@ function bOpen(o) {
 }
 function renderBell() {
   const seen = seenSet(), rem = activeRem(), all = birthdays(), soon = all.filter((r) => r.days > 1 && r.days <= 30);
-  const hasAcc = (id) => state.parents.some((p) => p.kidId === id);
+  const hasAcc = id => state.contacts.some(t => t.kidId === id);
   $('#bmenu').innerHTML = `<h4>${ic('cake', 'hi')}${T('Напоминания')}</h4>`
     + (rem.length ? rem.map((r) => {
       const ph = (r.kid.phone || '').replace(/[^0-9+]/g, '');
@@ -855,12 +1041,15 @@ async function tick() {
     try {
       await chatSummary();
       if (open && chat.kidId) await loadThread(false);
-    } catch (e) { if (e.status === 401) { state.session = null; render(); } }
+    } catch (e) { if (e.status === 401) { clearSession(); } }
   }
   schedule(open ? 3000 : 12000);
 }
 async function chatSummary() {
-  chat.sum = await api('GET', '/api/chat/summary');
+  const session = state.session;
+  const summary = await api('GET', '/api/chat/summary');
+  if (state.session !== session) return;
+  chat.sum = summary;
   updateBadges();
   if ($('#chatDlg').open && !chat.kidId) renderChatList();
 }
@@ -872,16 +1061,17 @@ function chatTitle() {
   t.textContent = chat.to ? T('Тренер {c}', { c: chat.to }) : T('Сообщения тренеру');
 }
 function chatAva(k) {
-  return `<div class="ava">${k.avatar ? `<img src="${photoUrl(k.avatar)}" alt="">` : esc(k.name[0].toUpperCase())}</div>`;
+  return `<div class="ava">${photosOn(k) && k.avatar ? `<img src="${photoUrl(k.avatar)}" alt="">` : esc(k.name[0].toUpperCase())}</div>`;
 }
 async function openChat(kidId) {
   if (!state.session) return;
   $('#chatDlg').showModal();
-  if (isCoach()) { if (kidId) openThread(kidId, ''); else showChatList(); return; }
+  if (isCoach()) { if (kidId) openThread(kidId, state.contacts.find(t => t.kidId === kidId)?.to); else showChatList(); return; }
   if (!chat.sum.threads.length) {
     $('#chBody').innerHTML = `<div class="empty">${T('Загрузка…')}</div>`;
     await chatSummary().catch(() => {});
   }
+  if (!state.session) return;
   const th = chat.sum.threads;
   if (th.length > 1) showChatList(); else openThread(state.session.kidId, th[0] ? th[0].to : '');
 }
@@ -898,19 +1088,22 @@ function renderChatList() {
   if (!isCoach()) {
     // у родителя ветка на каждого тренера группы
     $('#chBody').innerHTML = chat.sum.threads.map((t) => {
-      const n = t.to || T('Тренер');
+      const n = t.to || T('Главный тренер');
       return `<button class="th" data-th="${esc(t.to)}"><div class="ava">${esc(n[0].toUpperCase())}</div>
         <div class="tt"><b>${esc(n)}</b><span>${thPrev(t, 'parent')}</span></div>${thMeta(t)}</button>`;
     }).join('');
     return;
   }
-  const th = new Map(chat.sum.threads.map((t) => [t.kidId, t]));
-  const kids = state.kids.filter((k) => state.parents.some((p) => p.kidId === k.id) || th.has(k.id))
-    .sort((a, b) => ((th.get(b.id) || {}).last || { at: 0 }).at - ((th.get(a.id) || {}).last || { at: 0 }).at || byName(a.name, b.name));
-  $('#chBody').innerHTML = kids.length ? kids.map((k) => {
-    const t = th.get(k.id) || { unread: 0, last: null };
-    return `<button class="th" data-th="${esc(k.id)}">${chatAva(k)}<div class="tt"><b>${esc(k.name)}</b><span>${thPrev(t, 'coach')}</span></div>${thMeta(t)}</button>`;
-  }).join('') : emptyBox(T('Пока нет детей с доступом родителя.<br>Создай доступ в карточке ребёнка, и родитель сможет писать тебе.'));
+  const list = [...chat.sum.threads];
+  for (const contact of state.contacts) {
+    if (!list.some(t => t.kidId === contact.kidId && t.to === contact.to)) list.push(contact);
+  }
+  const rows = list.map(t => ({t, k:state.kids.find(k => k.id === t.kidId)})).filter(x => x.k)
+    .sort((a,b) => (b.t.last?.at || 0) - (a.t.last?.at || 0) || byName(a.k.name,b.k.name));
+  $('#chBody').innerHTML = rows.length ? rows.map(({t,k}) => {
+    const suffix = !t.to && list.some(x => x.kidId === t.kidId && x.to) ? ' · ' + T('Общий чат') : '';
+    return `<button class="th" data-th="${esc(k.id)}" data-to="${esc(t.to)}">${chatAva(k)}<div class="tt"><b>${esc(k.name)}${suffix}</b><span>${thPrev(t,'coach')}</span></div>${thMeta(t)}</button>`;
+  }).join('') : emptyBox(T('Нет доступных диалогов'));
 }
 async function openThread(kidId, to) {
   chat.kidId = kidId; chat.to = to || ''; chat.msgs = []; chat.sig = '';
@@ -918,10 +1111,11 @@ async function openThread(kidId, to) {
   $('#chBack').hidden = isCoach() ? false : chat.sum.threads.length < 2;
   $('#chForm').hidden = false;
   $('#chBody').innerHTML = `<div class="empty">${T('Загрузка…')}</div>`;
-  await loadThread(true);
-  $('#chText').focus();
+  $('#chText').value = '';
+  try { await loadThread(true); $('#chText').focus(); }
+  catch (e) { $('#chBody').textContent = e.message; $('#chForm').hidden = true; }
 }
-const thQ = () => (chat.to ? '?to=' + encodeURIComponent(chat.to) : '');
+const thQ = () => '?to=' + encodeURIComponent(chat.to);
 async function loadThread(force) {
   const kid = chat.kidId, to = chat.to; if (!kid) return;
   const j = await api('GET', '/api/chat/' + kid + thQ());
@@ -933,6 +1127,7 @@ async function loadThread(force) {
     await api('POST', '/api/chat/' + kid + '/read' + thQ()).catch(() => {});
     chatSummary().catch(() => {});
   }
+  if (chat.kidId !== kid || chat.to !== to) return;
   const sig = chat.msgs.map((m) => m.id + ':' + (m.read ? 1 : 0)).join(',');
   if (force || sig !== chat.sig) { chat.sig = sig; renderThread(force); }
 }
@@ -954,7 +1149,7 @@ $('#chBack').onclick = () => showChatList();
 $('#chatDlg').addEventListener('close', () => { chat.kidId = null; chat.to = ''; schedule(500); });
 $('#chBody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-th]');
-  if (b) openThread(isCoach() ? b.dataset.th : state.session.kidId, isCoach() ? '' : b.dataset.th);
+  if (b) openThread(isCoach() ? b.dataset.th : state.session.kidId, isCoach() ? b.dataset.to : b.dataset.th);
 });
 $('#chText').addEventListener('input', (e) => { e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px'; });
 $('#chText').addEventListener('keydown', (e) => {
@@ -965,8 +1160,10 @@ $('#chForm').addEventListener('submit', async (e) => {
   const t = $('#chText'), text = t.value.trim(); if (!text || !chat.kidId) return;
   t.disabled = true;
   try {
-    const m = await api('POST', '/api/chat/' + chat.kidId, chat.to ? { body: text, to: chat.to } : { body: text });
-    chat.msgs.push(m); chat.sig = ''; t.value = ''; t.style.height = 'auto'; renderThread(true);
+    const { kidId, to } = chat;
+    const m = await api('POST', '/api/chat/' + kidId, {body:text, to});
+    if (chat.kidId !== kidId || chat.to !== to) return;
+    if (!chat.msgs.some(x => x.id === m.id)) chat.msgs.push(m); chat.sig = ''; t.value = ''; t.style.height = 'auto'; renderThread(true);
   } catch (err) { toast(err.message, 3500); }
   finally { t.disabled = false; t.focus(); }
 });
@@ -976,18 +1173,33 @@ document.addEventListener('visibilitychange', async () => {
   if (!state.session) return;
   if (document.hidden) { if (dirty) flush(); return; }
   schedule(0); updateBadges();
-  if (dirty || pushing) return;
-  try { await loadState(); render(); } catch (e) { if (e.status === 401) { state.session = null; render(); } }
+  if (dirty || pushing || $('#linkDlg').open) return;
+  try {
+    await loadState(); render();
+    if (!$('#kmenu').hidden) renderKeys();
+    if (!$('#menu').hidden) renderMenu();
+    if (!$('#bmenu').hidden) renderBell();
+  } catch (e) { if (e.status === 401) { clearSession(); } }
 });
 window.addEventListener('online', () => { if (dirty) flush(); });
 
 applyStatic();
 applySeason();
-$('#decoL').innerHTML = gym('ribbon');
-$('#decoR').innerHTML = gym('hoop');
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+window.addEventListener('hashchange', () => { if (location.hash.startsWith('#invite=')) location.reload(); });
 (async () => {
-  try { status = await api('GET', '/api/status'); } catch { /* офлайн */ }
-  try { await loadState(); } catch { state.session = null; }
+  try {
+    status = await api('GET', '/api/status');
+    const token = new URLSearchParams(location.hash.slice(1)).get('invite');
+    if (token) {
+      invite = { ...await api('POST','/api/invites/check',{token}), token };
+    } else {
+      await loadState(); selectDefaultGroup();
+    }
+  } catch (err) {
+    if (err.status !== 401) authError = err.message;
+    if (err.status === 410) history.replaceState(null, '', '/');
+  }
   ready = true; render(); schedule(0);
 })();
 render();

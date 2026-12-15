@@ -1,6 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -10,6 +12,50 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 3900 + Math.floor(Math.random() * 90);
 const BASE = `http://127.0.0.1:${PORT}`;
 let proc, dir;
+// TEST_DATABASE_URL=postgres://… — те же тесты на PostgreSQL (в отдельной схеме, которая потом удаляется)
+const PG = process.env.TEST_DATABASE_URL || '';
+const SCHEMA = 'gymtest_' + process.pid;
+const pgUrl = () => {
+  const u = new URL(PG);
+  u.searchParams.set('options', `-c search_path=${SCHEMA}`);
+  return u.toString();
+};
+async function pgAdmin(fn) {
+  const pg = createRequire(import.meta.url)('pg');
+  const c = new pg.Client({ connectionString: PG });
+  await c.connect();
+  try { return await fn(c); } finally { await c.end(); }
+}
+// прямой запрос в базу сервера — для проверок, которых нет в API
+async function sql(text, ...params) {
+  if (PG) {
+    let i = 0;
+    return pgAdmin(async (c) => {
+      await c.query(`SET search_path=${SCHEMA}`);
+      return (await c.query(text.replace(/\?/g, () => '$' + ++i), params)).rows;
+    });
+  }
+  const sqlite = new DatabaseSync(join(dir, 'gym.db'));
+  try { return sqlite.prepare(text).all(...params); } finally { sqlite.close(); }
+}
+const serverEnv = (extra = {}) => ({
+  ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dir, SETUP_CODE: 'letmein',
+  DATABASE_URL: PG ? pgUrl() : '', ...extra,
+});
+async function startServer() {
+  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'server.js')], {
+    env: serverEnv(), stdio: 'inherit',
+  });
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(BASE + '/healthz')).ok) return; } catch { /* ждём */ }
+    if (proc.exitCode !== null) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('сервер не запустился');
+}
+async function stopServer() {
+  if (proc.exitCode === null && !proc.signalCode) await new Promise(resolve => { proc.once('exit', resolve); proc.kill(); });
+}
 
 // минимальный клиент с cookie
 function client() {
@@ -39,16 +85,14 @@ const goodState = (rev) => ({
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'gym-'));
-  proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: dir, SETUP_CODE: 'letmein' }, stdio: 'inherit',
-  });
-  for (let i = 0; i < 50; i++) {
-    try { if ((await fetch(BASE + '/healthz')).ok) return; } catch { /* ждём */ }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error('сервер не запустился');
+  if (PG) await pgAdmin((c) => c.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE; CREATE SCHEMA ${SCHEMA}`));
+  await startServer();
 });
-after(() => { proc.kill(); rmSync(dir, { recursive: true, force: true }); });
+after(async () => {
+  await stopServer();
+  if (PG) await pgAdmin((c) => c.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`));
+  rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+});
 
 test('первый запуск: нужен код установки, затем тренер создаётся один раз', async () => {
   const c = client();
@@ -114,10 +158,10 @@ test('родитель: создание доступа, вход и изоля�
   assert.equal(st.body.kids, undefined);
   assert.equal(st.body.parents, undefined);
   assert.equal(JSON.stringify(st.body).includes('Соня'), false); // чужого ребёнка нет в ответе
-  // родитель ничего не может менять
+  // родитель меняет только собственный пароль
   assert.equal((await parent('PUT', '/api/state', goodState(0))).status, 403);
   assert.equal((await parent('POST', '/api/parents', { kidId: 'kid2', login: 'hack1', password: 'hackhack1' })).status, 403);
-  assert.equal((await parent('PUT', '/api/me/password', { oldPassword: 'mama-pass1', password: 'newpass12' })).status, 403);
+  assert.equal((await parent('PUT', '/api/me/password', { oldPassword: 'wrong', password: 'newpass12' })).status, 403);
 });
 
 test('смена пароля родителя закрывает старые входы; удаление ребёнка удаляет доступ', async () => {
@@ -160,7 +204,7 @@ test('после 8 неверных попыток вход блокируетс
 });
 
 // ---------- данные ребёнка и фото ----------
-const fakeJpeg = () => 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 7)]).toString('base64');
+const fakeJpeg = () => 'data:image/jpeg;base64,' + Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe1, 0, 6, 69, 120, 105, 102, 0xff, 0xda, 0, 2]), Buffer.alloc(300, 7), Buffer.from([255,217])]).toString('base64');
 async function rawGet(url, sid) {
   const r = await fetch(BASE + url, { headers: sid ? { Cookie: sid } : {} });
   return { status: r.status, type: r.headers.get('content-type'), len: (await r.arrayBuffer()).byteLength };
@@ -194,6 +238,19 @@ test('фото: загрузка, доступ родителю только к 
   assert.equal(put.status, 200);
   assert.equal((await coach('POST', '/api/parents', { kidId: 'ka', login: 'mamaA', password: 'pass-aaa1' })).status, 200);
 
+  const allow = (kidId, value=true) => ({kidId,allow:value,notice:'photos-1'});
+  const consent = '/api/me/photos';
+  const picture = {kidId:'ka',data:fakeJpeg()};
+  assert.equal((await coach('POST','/api/photos',picture)).status,403);
+  assert.equal((await coach('PUT',consent,allow('ka'))).status,403);
+  const family = client();
+  await family('POST','/api/login',{login:'mamaA',password:'pass-aaa1'});
+  assert.equal((await family('PUT',consent,allow('kb'))).status,400);
+  assert.equal((await family('PUT',consent,allow('ka'))).status,200);
+  await coach('POST','/api/parents',{kidId:'kb',login:'mamaB',password:'pass-bbb1'});
+  const familyB = client();
+  await familyB('POST','/api/login',{login:'mamaB',password:'pass-bbb1'});
+  assert.equal((await familyB('PUT',consent,allow('kb'))).status,200);
   // загрузка: только JPEG, только для существующего ребёнка
   assert.equal((await coach('POST', '/api/photos', { kidId: 'ka', data: 'data:image/png;base64,AAAA' })).status, 400);
   assert.equal((await coach('POST', '/api/photos', { kidId: 'nope', data: fakeJpeg() })).status, 400);
@@ -225,13 +282,23 @@ test('фото: загрузка, доступ родителю только к 
   })());
   const own = await rawGet('/api/photos/' + pa, sid);
   assert.deepEqual([own.status, own.type], [200, 'image/jpeg']);
+  const jpeg = await fetch(BASE + '/api/photos/' + pa, { headers: { Cookie: sid } });
+  assert.equal(Buffer.from(await jpeg.arrayBuffer()).includes('Exif'), false);
+  assert.match(jpeg.headers.get('cache-control'), /no-store/);
   assert.equal((await rawGet('/api/photos/' + pb, sid)).status, 404); // чужого ребёнка
   assert.equal((await rawGet('/api/photos/' + pa)).status, 401); // без входа
   // родитель не может загружать
   assert.equal((await parent('POST', '/api/photos', { kidId: 'ka', data: fakeJpeg() })).status, 403);
   // родитель видит свои фото в состоянии
   const ps = (await parent('GET', '/api/state')).body;
+  assert.equal(ps.storedPhotos,true);
   assert.equal(ps.kid.sessions[0].photos[0], pa);
+  assert.equal((await family('PUT',consent,allow('ka',false))).status,200);
+  assert.equal((await family('GET','/api/state')).body.storedPhotos,false);
+  assert.equal((await rawGet('/api/photos/'+pa,sid)).status,404);
+  assert.equal((await coach('POST','/api/photos',picture)).status,403);
+  assert.equal((await family('PUT',consent,allow('ka'))).status,200);
+  assert.equal((await rawGet('/api/photos/'+pa,sid)).status,404);
 });
 
 // ---------- мессенджер ----------
@@ -337,8 +404,8 @@ test('обычный тренер работает только со своей 
     rev: ls3.rev, groups: ls3.groups, kom: {}, kids: [...ls3.kids, { id: 'bad1', name: 'Чужая', gid: null, sessions: [] }],
   })).status, 403);
 
-  // доступ родителю и фото — только своему ребёнку
-  assert.equal((await lena('POST', '/api/parents', { kidId: 'lk', login: 'mamaL', password: 'pass-lll1' })).status, 200);
+  // доступ родителю выдаёт только главный тренер
+  assert.equal((await lena('POST', '/api/parents', { kidId: 'lk', login: 'mamaL', password: 'pass-lll1' })).status, 403);
   assert.equal((await lena('POST', '/api/parents', { kidId: 'ok', login: 'mamaO', password: 'pass-ooo1' })).status, 403);
   assert.equal((await lena('DELETE', '/api/parents/ok')).status, 403);
 
@@ -379,10 +446,11 @@ test('чат: в группе несколько тренеров — родит
   assert.equal(ps.threads.find((t) => t.to === 'sasha').last.body, 'Саша, привет!');
   assert.deepEqual((await pd('GET', '/api/chat/da?to=coach')).body.messages, []);
 
-  // сообщение видит выбранный тренер и главный, но не посторонний
+  // сообщение видит только выбранный тренер
   const dasha = async (c) => (await c('GET', '/api/chat/summary')).body.threads.filter((t) => t.kidId === 'da');
   assert.equal((await dasha(sasha))[0].unread, 1);
-  assert.equal((await dasha(boss))[0].unread, 1);
+  assert.deepEqual(await dasha(boss), []);
+  assert.equal((await boss('GET', '/api/chat/da?to=sasha')).status, 403);
   assert.deepEqual(await dasha(eva), []);
   assert.equal((await eva('GET', '/api/chat/da?to=sasha')).status, 403);
   assert.equal((await eva('POST', '/api/chat/da', { body: 'влезаю', to: 'sasha' })).status, 403);
@@ -422,7 +490,7 @@ test('главный тренер выдаёт доступы другим тр�
   await boss('POST', '/api/login', { login: 'coach', password: 'coach-secret1' });
   const st = (await boss('GET', '/api/state')).body;
   assert.equal(st.admin, true);
-  assert.deepEqual(st.coaches, [{ login: 'coach', admin: true }]);
+  assert.deepEqual(st.coaches, [{ login: 'coach', admin: true, pending: false }]);
 
   assert.equal((await boss('POST', '/api/coaches', { login: 'ab', password: 'coach-secret1' })).status, 400);
   assert.equal((await boss('POST', '/api/coaches', { login: 'anna', password: '123' })).status, 400);
@@ -512,3 +580,180 @@ test('пароли: длина по роли, не как логин, не из 
   await boss('DELETE', '/api/coaches/pwcoach');
 });
 
+
+test('приглашение родителя выдаётся главным тренером, используется один раз и привязывается к ребёнку', async () => {
+  const boss = client(), parent = client();
+  await boss('POST','/api/login',{ login:'coach',password:'coach-secret1' });
+  const state = (await boss('GET','/api/state')).body;
+  const kid = { id:'inviteKid', name:'Яна', gid:state.groups[0].id, sessions:[] };
+  assert.equal((await boss('PUT','/api/state',{...state, kids:[...state.kids,kid]})).status,200);
+  const input = { role:'parent', login:'Родитель.Я', kidId:kid.id };
+  assert.equal((await client()('POST','/api/invites', input)).status,401);
+  assert.equal((await boss('POST','/api/invites',{...input,role:'admin'})).status,400);
+  const created = await boss('POST','/api/invites', input);
+  assert.equal(created.status,201);
+  const {token,expires} = created.body;
+  assert.ok(expires > Date.now() + 47*3600000 && expires <= Date.now() + 48*3600000);
+  assert.ok(!JSON.stringify((await boss('GET','/api/state')).body).includes(token));
+  assert.equal((await boss('POST','/api/invites', input)).status,409);
+  assert.equal((await parent('POST','/api/login',{login:input.login,password:''})).status,401);
+  assert.deepEqual((await parent('POST','/api/invites/check',{token})).body,{role:'parent',login:input.login});
+  assert.equal((await parent('POST','/api/invites/accept',{token,password:'weak'})).status,400);
+  const password = 'first-choice-123';
+  const accept = c => c('POST','/api/invites/accept',{token,password,role:'coach',kidId:'other',is_admin:1});
+  const clients = [parent,client()];
+  const results = await Promise.all(clients.map(accept));
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,410]);
+  const active = clients[results.findIndex(r=>r.status===200)];
+  const own = (await active('GET','/api/state')).body;
+  assert.equal(own.role,'parent'); assert.equal(own.kid.id,kid.id);
+  assert.equal(own.kids,undefined);
+  assert.equal((await active('POST','/api/invites',input)).status,403);
+  const other = client();
+  assert.equal((await other('POST','/api/login',{login:'родитель.Я',password})).status,200);
+  assert.equal((await active('PUT','/api/me/password',{oldPassword:password,password:'new-choice-123'})).status,200);
+  assert.equal((await other('GET','/api/state')).status,401);
+  assert.equal((await active('GET','/api/state')).status,200);
+  assert.equal((await other('POST','/api/login',{login:input.login,password})).status,401);
+  const reset = async () => (await boss('POST','/api/invites',{...input,reset:true})).body.token;
+  const old = await reset();
+  assert.equal((await active('GET','/api/state')).status,401);
+  const next = await reset();
+  assert.equal((await other('POST','/api/invites/check',{token:old})).status,410);
+  assert.equal((await other('POST','/api/invites/check',{token:next})).status,200);
+  await boss('DELETE','/api/parents/'+kid.id);
+  assert.equal((await other('POST','/api/invites/accept',{token:next,password})).status,410);
+});
+
+test('у приглашённого тренера только назначенная группа, нет доступа к учётным записям', async () => {
+  const boss = client(), coach = client();
+  await boss('POST','/api/login',{ login:'coach',password:'coach-secret1' });
+  const gid = (await boss('GET','/api/state')).body.groups[0].id;
+  const input = {role:'coach',login:'ТренерАлина',gid};
+  assert.equal((await boss('POST','/api/invites',{...input,gid:'none'})).status,400);
+  const {token} = (await boss('POST','/api/invites',input)).body;
+  assert.equal((await boss('POST','/api/invites',{...input,login:'тренералина'})).status,409);
+  assert.equal((await coach('POST','/api/invites/accept',{token,password:'valid123'})).status,400);
+  assert.equal((await coach('POST','/api/invites/accept',{token,password:'coach-demo-valid1'})).status,200);
+  const st = (await coach('GET','/api/state')).body;
+  assert.equal(st.admin,false);
+  assert.deepEqual(st.groups.map(g=>g.id),[gid]);
+  assert.ok(st.kids.length && st.kids.every(k=>k.gid===gid));
+  assert.ok(st.parents.every(p=>!p.login));
+  assert.equal((await coach('PUT','/api/state',{...st,kids:[]})).status,403);
+  assert.equal((await coach('POST','/api/invites',{...input,reset:true})).status,403);
+  assert.equal((await coach('PUT','/api/parents/inviteKid/password',{password:'replacement123'})).status,403);
+  assert.equal((await coach('DELETE','/api/parents/inviteKid')).status,403);
+  assert.equal((await boss('POST','/api/invites',{...input,login:'coach',reset:true})).status,403);
+  assert.equal((await boss('DELETE','/api/coaches/'+encodeURIComponent(input.login))).status,200);
+  assert.equal((await coach('GET','/api/state')).status,401);
+});
+
+test('раздельное прочтение диалогов, отзыв доступа при смене группы и повторной выдаче логина', async () => {
+  const boss = client(), coach = client(), parent = client();
+  await boss('POST','/api/login',{login:'coach',password:'coach-secret1'});
+  const auth = {login:'coach-2',password:'test-coach-222'};
+  await boss('POST','/api/coaches',auth);
+  const st = (await boss('GET','/api/state')).body;
+  st.groups[0].coaches = ['coach',auth.login];
+  await boss('PUT','/api/state',st);
+  const kidId = 'inviteKid', p = {kidId,login:'parent-test',password:'test-1234'};
+  await boss('POST','/api/parents',p);
+  await parent('POST','/api/login',p);
+  await coach('POST','/api/login',auth);
+  const path = '/api/chat/'+kidId;
+  assert.equal((await boss('POST',path,{body:'first'})).status,200);
+  assert.equal((await coach('POST',path,{body:'second'})).status,200);
+  assert.equal((await parent('POST',path+'/read?to=coach-2',{})).status,200);
+  const stats=(await parent('GET','/api/chat/summary')).body;
+  assert.equal(stats.unread,1);
+  assert.equal(stats.threads.find(t=>t.to==='coach').unread,1);
+  assert.equal((await coach('GET',path+'?to=coach')).status,403);
+  const update = async names => {
+    const current=(await boss('GET','/api/state')).body;
+    current.groups[0].coaches=names;
+    assert.equal((await boss('PUT','/api/state',current)).status,200);
+  };
+  await update(['coach']);
+  assert.equal((await coach('GET',path+'?to=coach-2')).status,403);
+  await boss('DELETE','/api/coaches/'+auth.login);
+  await boss('POST','/api/coaches',auth);
+  await update(['coach', auth.login]);
+  await coach('POST','/api/login',auth);
+  assert.deepEqual((await coach('GET',path)).body.messages,[]);
+  await boss('DELETE','/api/parents/'+kidId);
+  await boss('POST','/api/parents',p);
+  await parent('POST','/api/login',p);
+  assert.deepEqual((await parent('GET',path+'?to=coach')).body.messages,[]);
+});
+
+test('PWA отдаёт манифест, значки, стили и сервис-воркер', async () => {
+  const response = await fetch(BASE+'/site.webmanifest');
+  assert.match(response.headers.get('content-type'),/application\/manifest\+json/);
+  const manifest = await response.json();
+  assert.equal(manifest.display,'standalone');
+  assert.deepEqual(manifest.icons.map(i=>i.sizes),['192x192','512x512']);
+  for (const url of ['/', '/diary.css','/style.css','/mark.svg','/icon-180.png','/sw.js','/ribbon.webp',...manifest.icons.map(i=>i.src)]) {
+    const asset=await fetch(BASE+url);
+    assert.ok(asset.ok,url);
+    assert.match(asset.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+    assert.match(asset.headers.get('strict-transport-security'),/max-age/);
+  }
+});
+
+test('истёкшее приглашение не создаёт сеанс, метка старой вкладки не работает с новой cookie', async () => {
+  const boss = client(), receiver = client();
+  const credentials = {login:'coach',password:'coach-secret1',role:'coach'};
+  await boss('POST','/api/login',credentials);
+  const old = (await boss('GET','/api/state')).body;
+  const {token} = (await boss('POST','/api/invites',{login:'expire-demo',role:'coach',gid:old.groups[0].id})).body;
+  const [row] = await sql("SELECT i.token FROM invitations i JOIN users u ON i.user_id=u.id WHERE u.login=?", 'expire-demo');
+  assert.notEqual(row.token,token);
+  await sql('UPDATE invitations SET expires=? WHERE token=?', Date.now()-1000, row.token);
+  assert.equal((await receiver('POST','/api/invites/check',{token})).status,410);
+  assert.equal((await receiver('POST','/api/invites/accept',{token,password:'random-password'})).status,410);
+  assert.equal((await receiver('GET','/api/state')).status,401);
+  assert.equal((await boss('POST','/api/login',credentials)).status,200);
+  assert.equal((await boss('GET','/api/state',undefined,{'X-Diary-Session':old.tag})).status,401);
+  const current = (await boss('GET','/api/state')).body;
+  assert.notEqual(current.tag,old.tag);
+  assert.equal((await boss('PUT','/api/state',current,{'X-Diary-Session':old.tag})).status,401);
+  assert.equal((await boss('GET','/api/state',undefined,{'X-Diary-Session':current.tag})).status,200);
+});
+
+test('перезапуск сервера: аккаунты, данные, переписка и вход сохраняются', async () => {
+  const boss = client();
+  const credentials = { login: 'coach', password: 'coach-secret1', role: 'coach' };
+  assert.equal((await boss('POST', '/api/login', credentials)).status, 200);
+  const before = (await boss('GET', '/api/state')).body;
+  const gid = before.groups[0].id;
+  const put = await boss('PUT', '/api/state', { ...before, kids: [...before.kids,
+    { id: 'restart1', name: 'Лиза', gid, sessions: [{ date: '2026-12-02', present: true, r: crit(4), note: 'до перезапуска' }] }] });
+  assert.equal(put.status, 200);
+  const keep = (await boss('GET', '/api/state')).body;
+
+  await stopServer();
+  await startServer();
+
+  // старая cookie продолжает работать: сессии тоже живут в базе
+  const same = await boss('GET', '/api/state');
+  assert.equal(same.status, 200);
+  assert.equal(same.body.rev, keep.rev);
+  assert.deepEqual(same.body.kids, keep.kids);
+  assert.deepEqual(same.body.coaches, keep.coaches);
+  assert.deepEqual((await client()('GET', '/api/status')).body.setup, false); // форма первого тренера не появляется
+  const fresh = client();
+  assert.equal((await fresh('POST', '/api/login', credentials)).status, 200);
+  assert.ok((await fresh('GET', '/api/state')).body.kids.some((k) => k.id === 'restart1'));
+  // убираем за собой
+  const after = (await boss('GET', '/api/state')).body;
+  assert.equal((await boss('PUT', '/api/state', { ...after, kids: after.kids.filter((k) => k.id !== 'restart1') })).status, 200);
+});
+
+test('REQUIRE_DATABASE_URL: без адреса базы сервер не стартует с пустой временной базой', async () => {
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'server.js')], {
+    env: { ...serverEnv({ PORT: String(PORT + 200), DATABASE_URL: '', REQUIRE_DATABASE_URL: '1' }) }, stdio: 'ignore',
+  });
+  const code = await new Promise((resolve) => child.once('exit', resolve));
+  assert.equal(code, 1);
+});

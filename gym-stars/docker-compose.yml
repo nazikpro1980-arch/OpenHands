@@ -7,6 +7,11 @@ services:
     build: .
     restart: unless-stopped
     environment:
+      CLUB_NAME: ${CLUB_NAME:-}
+      CLUB_ADDRESS: ${CLUB_ADDRESS:-}
+      CLUB_EMAIL: ${CLUB_EMAIL:-}
+      CLUB_DETAILS: ${CLUB_DETAILS:-}
+      CLUB_PRIVACY: ${CLUB_PRIVACY:-}
       TRUST_PROXY: "1"
       SETUP_CODE: ${SETUP_CODE:?задай SETUP_CODE в файле .env}
     volumes:

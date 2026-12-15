@@ -1,6 +1,9 @@
 FROM node:22-alpine
 WORKDIR /app
-COPY package.json server.js ./
+# зависимости ставим строго по package-lock.json
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY server.js ./
 COPY public ./public
 ENV NODE_ENV=production DATA_DIR=/data PORT=3000
 RUN mkdir -p /data && chown node:node /data

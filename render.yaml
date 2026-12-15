@@ -18,3 +18,10 @@ services:
       # Значение Render сгенерирует один раз: Dashboard → Environment.
       - key: SETUP_CODE
         generateValue: true
+      # Данные живут в PostgreSQL (Neon, Франкфурт): диск бесплатного Render
+      # стирается при каждом перезапуске. Строку подключения вводят в Dashboard → Environment.
+      - key: DATABASE_URL
+        sync: false
+      # Без DATABASE_URL сервер не стартует, а не открывается с пустой базой.
+      - key: REQUIRE_DATABASE_URL
+        value: "1"

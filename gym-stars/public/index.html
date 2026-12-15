@@ -3,15 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#FFE4E2">
+<meta name="theme-color" content="#fffbf9">
 <title>RSG Star System — художественная гимнастика</title>
+<link rel="manifest" href="/site.webmanifest">
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/diary.css">
 </head>
 <body>
-<header>
-  <svg class="ribbon" viewBox="0 0 460 120" preserveAspectRatio="none" aria-hidden="true"><path d="M0 70C60 70 90 24 150 24S250 76 310 76S400 32 460 32"/><path d="M0 88C64 88 96 42 156 42S256 94 316 94S404 50 460 50"/></svg>
-  <span class="deco dl" id="decoL"></span>
-  <span class="deco dr" id="decoR"></span>
+<header hidden>
+  <div class="mast"><img src="/mark.svg" alt="" width="42" height="42"><h1>RSG Star System</h1></div>
+  <div id="hlang"></div>
   <div class="hb l">
     <button class="burger" id="burger" aria-label="Меню групп" hidden><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     <button class="burger" id="bell" aria-label="Напоминания" hidden><svg class="i" viewBox="0 0 24 24"><path d="M18 9a6 6 0 10-12 0c0 5-2 6-2 6h16s-2-1-2-6M13.7 20a2 2 0 01-3.4 0"/></svg><span class="bdg" id="bellN" hidden></span></button>
@@ -21,13 +24,12 @@
     <button class="burger" id="keys" aria-label="Доступы" hidden><svg class="i" viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M15 12v2"/></svg></button>
     <button class="burger" id="logout" aria-label="Выйти" hidden><svg class="i" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3M10 16l-4-4 4-4M6 12h11"/></svg></button>
   </div>
-  <h1>RSG Star System</h1>
-  <p id="gname">Художественная гимнастика</p>
-  <span class="schip" id="schip" hidden></span>
-  <button class="role" id="cst" hidden></button>
-  <div id="hlang"></div>
 </header>
-<main>
+<main hidden>
+  <div class="intro">
+    <div><small id="who"></small><h2 id="gname"></h2></div>
+    <div class="indicators"><button type="button" class="schip" id="schip" hidden></button><button class="role" id="cst" hidden></button></div>
+  </div>
   <div class="seg" id="seg"></div>
   <div class="layout">
     <div class="tabs" id="tabs"></div>
@@ -37,21 +39,25 @@
 <footer class="foot" id="foot" hidden>
   <button type="button" data-legal="privacy">Политика данных</button>
   <button type="button" data-legal="terms">Условия использования</button>
+  <button type="button" data-legal="cookies">Cookies</button>
+  <button type="button" data-legal="imprint">Impressum</button>
   <div id="fsea"></div>
 </footer>
 
 <dialog id="dlg">
-  <form id="addForm" method="dialog">
+  <form id="addForm">
     <h3>Новая гимнастка</h3>
+    <select id="nGroup" aria-label="Группа"></select>
     <input type="text" id="newName" placeholder="Имя ребёнка" required maxlength="40" autocomplete="off">
     <div class="lab">Дата рождения</div>
     <input type="date" id="nBirth">
     <input type="text" id="nParent" placeholder="Имя родителя" maxlength="60" autocomplete="off">
     <input type="tel" id="nPhone" placeholder="Телефон родителя" maxlength="30" autocomplete="off">
-    <div class="lab">Доступ для родителя (можно создать позже)</div>
-    <input type="text" id="nLogin" placeholder="Логин родителя" maxlength="30" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-    <input type="text" id="nPass" placeholder="Пароль (от 8 символов)" maxlength="100" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
-    <button class="btn sec" type="button" id="nGen">Придумать пароль</button>
+    <div id="nAccess">
+      <div class="lab">Доступ для родителя (можно создать позже)</div>
+      <input type="text" id="nLogin" placeholder="Логин родителя" maxlength="30" autocomplete="off" autocapitalize="none" spellcheck="false">
+    </div>
+    <div class="err" id="addErr" role="alert"></div>
     <button class="btn" type="submit">Добавить</button>
     <button class="btn ghost" type="button" id="addCancel" style="margin:14px auto 0;display:block">Отмена</button>
   </form>
@@ -79,9 +85,25 @@
     <h3>Мой пароль</h3>
     <input type="password" id="oldP" placeholder="Старый пароль" autocomplete="current-password">
     <input type="password" id="newP" placeholder="Новый пароль (от 10 символов)" autocomplete="new-password">
-    <div class="err" id="pwErr"></div>
+    <input type="password" id="repeatP" placeholder="Повторите пароль" maxlength="100" autocomplete="new-password">
+    <div class="err" id="pwErr" role="alert"></div>
     <button class="btn" type="submit">Сменить</button>
     <button class="btn ghost" type="button" id="pwCancel" style="margin:14px auto 0;display:block">Отмена</button>
+  </form>
+</dialog>
+<dialog id="linkDlg">
+  <h3 id="linkTitle"></h3>
+  <p id="linkDetails"></p>
+  <input type="text" id="inviteUrl" readonly aria-label="Ссылка на приглашение">
+  <button class="btn" type="button" id="linkCopy">Скопировать ссылку</button>
+  <button class="btn sec" type="button" id="linkDone">Готово</button>
+</dialog>
+<dialog id="actionDlg">
+  <form method="dialog">
+    <h3 id="confirmTitle"></h3>
+    <p id="confirmText"></p>
+    <button class="btn" value="ok" id="confirmYes"></button>
+    <button class="btn sec" value="cancel" autofocus>Отмена</button>
   </form>
 </dialog>
 <dialog id="outDlg">
@@ -89,14 +111,14 @@
   <button class="btn" id="outYes">Да, выйти</button>
   <button class="btn ghost" id="outNo" style="margin:14px auto 0;display:block">Остаться</button>
 </dialog>
-<dialog id="legalDlg">
+<dialog id="legalDlg" aria-labelledby="legalTitle">
   <h3 id="legalTitle">Политика данных</h3>
   <div class="legal" id="legalBody"></div>
   <button class="btn sec" type="button" id="legalClose">Закрыть</button>
 </dialog>
 
 <dialog id="imgDlg" class="imgdlg">
-  <img id="imgBig" alt="">
+  <img id="imgBig" alt="Фото тренировки">
   <button class="btn sec" id="imgClose" type="button">Закрыть</button>
 </dialog>
 <input type="file" id="fAvatar" accept="image/*" hidden>
@@ -118,7 +140,7 @@
 <div class="cloud r" id="kmenu" hidden></div>
 <div class="cloud b" id="bmenu" hidden></div>
 <div class="auth" id="auth" hidden></div>
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 <script src="/i18n.js"></script>
 <script src="/app.js"></script>
 </body>
