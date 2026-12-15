@@ -598,15 +598,22 @@ test('приглашение родителя выдаётся главным т
   assert.equal((await boss('POST','/api/invites', input)).status,409);
   assert.equal((await parent('POST','/api/login',{login:input.login,password:''})).status,401);
   assert.deepEqual((await parent('POST','/api/invites/check',{token})).body,{role:'parent',login:input.login});
-  assert.equal((await parent('POST','/api/invites/accept',{token,password:'weak'})).status,400);
+  assert.equal((await parent('POST','/api/invites/accept',{token,password:'weak',agree:'privacy-1'})).status,400);
+  // без отметки согласия с политикой данных доступ не активируется
+  const noAgree = await parent('POST','/api/invites/accept',{token,password:'first-choice-123'});
+  assert.equal(noAgree.status,400);
+  assert.match(noAgree.body.error,/политик/);
   const password = 'first-choice-123';
-  const accept = c => c('POST','/api/invites/accept',{token,password,role:'coach',kidId:'other',is_admin:1});
+  const accept = c => c('POST','/api/invites/accept',{token,password,agree:'privacy-1',role:'coach',kidId:'other',is_admin:1});
   const clients = [parent,client()];
   const results = await Promise.all(clients.map(accept));
   assert.deepEqual(results.map(r=>r.status).sort(),[200,410]);
   const active = clients[results.findIndex(r=>r.status===200)];
   const own = (await active('GET','/api/state')).body;
   assert.equal(own.role,'parent'); assert.equal(own.kid.id,kid.id);
+  const [consent] = await sql('SELECT privacy_at, privacy_ver FROM users WHERE login=?', input.login);
+  assert.equal(consent.privacy_ver,'privacy-1');
+  assert.ok(Number(consent.privacy_at) > Date.now() - 60000);
   assert.equal(own.kids,undefined);
   assert.equal((await active('POST','/api/invites',input)).status,403);
   const other = client();
@@ -622,7 +629,7 @@ test('приглашение родителя выдаётся главным т
   assert.equal((await other('POST','/api/invites/check',{token:old})).status,410);
   assert.equal((await other('POST','/api/invites/check',{token:next})).status,200);
   await boss('DELETE','/api/parents/'+kid.id);
-  assert.equal((await other('POST','/api/invites/accept',{token:next,password})).status,410);
+  assert.equal((await other('POST','/api/invites/accept',{token:next,password,agree:'privacy-1'})).status,410);
 });
 
 test('у приглашённого тренера только назначенная группа, нет доступа к учётным записям', async () => {
@@ -633,8 +640,8 @@ test('у приглашённого тренера только назначен
   assert.equal((await boss('POST','/api/invites',{...input,gid:'none'})).status,400);
   const {token} = (await boss('POST','/api/invites',input)).body;
   assert.equal((await boss('POST','/api/invites',{...input,login:'тренералина'})).status,409);
-  assert.equal((await coach('POST','/api/invites/accept',{token,password:'valid123'})).status,400);
-  assert.equal((await coach('POST','/api/invites/accept',{token,password:'coach-demo-valid1'})).status,200);
+  assert.equal((await coach('POST','/api/invites/accept',{token,password:'valid123',agree:'privacy-1'})).status,400);
+  assert.equal((await coach('POST','/api/invites/accept',{token,password:'coach-demo-valid1',agree:'privacy-1'})).status,200);
   const st = (await coach('GET','/api/state')).body;
   assert.equal(st.admin,false);
   assert.deepEqual(st.groups.map(g=>g.id),[gid]);
@@ -711,7 +718,7 @@ test('истёкшее приглашение не создаёт сеанс, м
   assert.notEqual(row.token,token);
   await sql('UPDATE invitations SET expires=? WHERE token=?', Date.now()-1000, row.token);
   assert.equal((await receiver('POST','/api/invites/check',{token})).status,410);
-  assert.equal((await receiver('POST','/api/invites/accept',{token,password:'random-password'})).status,410);
+  assert.equal((await receiver('POST','/api/invites/accept',{token,password:'random-password',agree:'privacy-1'})).status,410);
   assert.equal((await receiver('GET','/api/state')).status,401);
   assert.equal((await boss('POST','/api/login',credentials)).status,200);
   assert.equal((await boss('GET','/api/state',undefined,{'X-Diary-Session':old.tag})).status,401);

@@ -26,6 +26,8 @@ const PUB = path.join(__dirname, 'public');
 const MAX_BODY = 1_000_000;
 const SESSION_MS = 30 * 24 * 3600 * 1000;
 const INVITE_MS = 48 * 3600 * 1000;
+// редакция политики данных: при её изменении поднять номер здесь и в public/app.js
+const PRIVACY_VER = 'privacy-1';
 const MIN_PW = { coach: 10, parent: 8 };
 // самые ходовые пароли и клавиатурные ряды: их подбирают первыми
 const WEAK = new Set(['password', 'passwort', 'qwertyui', 'qwertyuiop', 'qwerty123', 'qwertz123',
@@ -150,6 +152,8 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS msg_kid ON messages(kid_id,id);
 CREATE UNIQUE INDEX IF NOT EXISTS parent_kid ON users(kid_id) WHERE role='parent';
 INSERT INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}') ON CONFLICT DO NOTHING;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_at BIGINT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_ver TEXT;
 `;
 
 function openSqlite() {
@@ -163,6 +167,10 @@ function openSqlite() {
   if (!msgCols.some((c) => c.name === 'author')) conn.exec('ALTER TABLE messages ADD COLUMN author TEXT');
   // пароли больше не хранятся в обратимом виде: вычищаем копии из старых баз
   if (conn.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'pw_enc')) conn.exec('UPDATE users SET pw_enc=NULL');
+  // когда и с какой редакцией политики данных человек согласился при активации доступа
+  for (const [col, type] of [['privacy_at', 'INTEGER'], ['privacy_ver', 'TEXT']]) {
+    if (!conn.prepare('PRAGMA table_info(users)').all().some((c) => c.name === col)) conn.exec(`ALTER TABLE users ADD COLUMN ${col} ${type}`);
+  }
   if (!conn.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'is_admin')) {
     conn.exec('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
     // уже существующий первый тренер становится главным
@@ -733,11 +741,13 @@ async function route(req, res, url) {
     const b = await readBody(req, 2048);
     const row = await invitation(b.token);
     if (p.endsWith('/check')) return send(res, 200, { login: row.login, role: row.role });
+    if (b.agree !== PRIVACY_VER) throw bad('Подтвердите согласие с политикой данных');
     const { salt, hash } = await hashPw(checkPass(b.password, row.role, row.login));
     const sid = await transaction(async () => {
       // Ссылка могла быть отозвана или использована во время scrypt.
       const user = await invitation(b.token);
       await replacePassword(user.id, salt, hash);
+      await db.run('UPDATE users SET privacy_at=?, privacy_ver=? WHERE id=?', Date.now(), PRIVACY_VER, user.id);
       const old = sidOf(req);
       if (old) await db.run('DELETE FROM sessions WHERE token=?', sha(old));
       return startSession(user.id);

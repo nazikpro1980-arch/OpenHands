@@ -541,6 +541,7 @@ function renderAuth() {
         ${field('aPass', create ? 'Новый пароль' : 'Пароль', 'lock', create ? T('Не менее {n} символов', {n: minPw(role)}) : 'Введите пароль', 'password', create ? 'new-password' : 'current-password')}
         ${create ? field('aPass2', 'Повторите пароль', 'lock', 'Повторите пароль') : ''}
         ${first ? field('aCode','Код установки','key','Из настроек сервера','password','off') : ''}
+        ${invite ? `<label class="agree"><input type="checkbox" id="aAgree" required> <span>${T('Я прочитал(а) политику данных и согласен(на) на обработку данных в дневнике')} <button type="button" class="lnk" data-legal="privacy">${T('Политика данных')}</button></span></label>` : ''}
         <div class="hint" id="help" hidden>${T('Попросите главного тренера прислать новую ссылку. По ней вы сможете задать пароль.')}</div>
         <div class="err" role="alert" id="aErr">${esc(T(authError))}</div>
         <button class="btn primary" type="submit">${T(create ? 'Создать и войти' : 'Войти')}${ic('arrow')}</button>
@@ -548,7 +549,7 @@ function renderAuth() {
           <button type="button" class="btn arole" data-arole="${coachPage || invite ? 'parent' : 'coach'}">${ic(invite || coachPage ? 'person' : 'medal')}${T(invite ? 'Вернуться ко входу' : coachPage ? 'Я родитель' : 'Я тренер')}</button>`}
       </form>`}
       </div>
-      <div class="foot"><button type="button" data-legal="privacy">${T('Политика данных')}</button><i></i><button type="button" data-legal="terms">${T('Условия использования')}</button><button type="button" data-legal="cookies">Cookies</button><button type="button" data-legal="imprint">Impressum</button></div>
+      <div class="foot"><button type="button" data-legal="privacy">${T('Политика данных')}</button><i></i><button type="button" data-legal="terms">${T('Условия использования')}</button><button type="button" data-legal="cookies">Cookies</button><button type="button" data-legal="imprint">Impressum</button><small class="copy">© 2026 RSG Star System</small></div>
     </div>`;
 }
 const aErr = (t) => { authError = t; const e = $('#aErr'); if (e) e.textContent = T(t); };
@@ -581,7 +582,8 @@ $('#auth').addEventListener('submit', async e => {
   aErr('');
   try {
     if (invite) {
-      await api('POST', '/api/invites/accept', { token: invite.token, password });
+      if (!$('#aAgree')?.checked) throw Object.assign(new Error(T('Подтвердите согласие с политикой данных')), { status: 400 });
+      await api('POST', '/api/invites/accept', { token: invite.token, password, agree: 'privacy-1' });
       invite = null; history.replaceState(null, '', '/');
     } else if (status.setup) {
       await api('POST', '/api/setup', { login, password, code: $('#aCode').value });

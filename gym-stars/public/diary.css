@@ -360,3 +360,8 @@ html[data-season=zima] .silk b:nth-of-type(odd):after{content:"❄";font:26px Ge
 #legalTitle:focus{outline:none!important}
 #phBtn:disabled{opacity:1;color:var(--ink);cursor:default;white-space:normal}
 @media(max-width:760px){.silk .pose{height:min(75%,15.5vw)}.silk .solo{left:2%}.silk .ring{right:3.2%}.queen{padding-inline:12px 64px}.queen .balance{width:54px;height:72px;right:5px}}
+/* согласие при активации доступа и строка авторских прав */
+.agree{display:flex;gap:10px;align-items:flex-start;margin-top:14px;font-size:14px;line-height:1.45;color:var(--ink);text-align:left}
+.agree input{width:20px;height:20px;margin:1px 0 0;flex:none;accent-color:var(--wine-dark)}
+.agree .lnk{background:none;border:0;padding:0;font:inherit;color:var(--wine-dark);text-decoration:underline;cursor:pointer}
+.foot .copy{opacity:.65;font-size:12px}
