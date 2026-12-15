@@ -102,7 +102,7 @@ test('первый запуск: нужен код установки, зате�
   const ok = await c('POST', '/api/setup', { login: 'coach', password: 'coach-secret1', code: 'letmein' });
   assert.equal(ok.status, 200);
   assert.match(ok.headers.get('set-cookie'), /HttpOnly/);
-  assert.match(ok.headers.get('set-cookie'), /SameSite=Lax/);
+  assert.match(ok.headers.get('set-cookie'), /SameSite=Strict/);
   const again = await client()('POST', '/api/setup', { login: 'x1x', password: 'coach-secret1', code: 'letmein' });
   assert.equal(again.status, 409);
   const st = await c('GET', '/api/state');
@@ -756,4 +756,34 @@ test('REQUIRE_DATABASE_URL: без адреса базы сервер не ст�
   });
   const code = await new Promise((resolve) => child.once('exit', resolve));
   assert.equal(code, 1);
+});
+
+test('защита от ботов: потолок запросов с одного адреса, заголовки безопасности', async () => {
+  const port = PORT + 300;
+  const tmp = mkdtempSync(join(tmpdir(), 'gym-rl-'));
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'server.js')], {
+    env: { ...serverEnv({ PORT: String(port), DATA_DIR: tmp, DATABASE_URL: '' }) }, stdio: 'ignore',
+  });
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 100; i++) {
+      try { if ((await fetch(base + '/healthz')).ok) break; } catch { /* ждём */ }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const first = await fetch(base + '/api/status');
+    assert.equal(first.headers.get('cross-origin-opener-policy'), 'same-origin');
+    assert.match(first.headers.get('content-security-policy'), /object-src 'none'/);
+    const statuses = [];
+    for (let i = 0; i < 40; i++) {
+      statuses.push((await fetch(base + '/api/invites/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"token":"x"}' })).status);
+    }
+    assert.equal(statuses[0], 410);
+    assert.equal(statuses.at(-1), 429);
+    let last = 0;
+    for (let i = 0; i < 620 && last !== 429; i++) last = (await fetch(base + '/api/status')).status;
+    assert.equal(last, 429);
+  } finally {
+    await new Promise((resolve) => { child.once('exit', resolve); child.kill(); });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  }
 });

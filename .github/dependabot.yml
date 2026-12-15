@@ -104,3 +104,17 @@ updates:
       actions:
         patterns:
           - "*"
+  # Сайт RSG Star System (папка gym-stars): драйвер pg и его зависимости
+  - package-ecosystem: npm
+    directory: "/gym-stars"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+    labels:
+      - dependencies
+      - gym-stars

@@ -356,9 +356,14 @@ function parseCookies(req) {
   return out;
 }
 const isHttps = (req) => !!req.socket.encrypted || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https');
+// На HTTPS cookie называется __Host-sid: браузер примет её только с Secure, с Path=/ и
+// без Domain, поэтому поддомен или http-страница не смогут её подменить.
+// SameSite=Strict: чужой сайт не отправит запрос от имени вошедшего тренера.
 function cookie(req, value, maxAge) {
-  return `sid=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`;
+  const name = isHttps(req) ? '__Host-sid' : 'sid';
+  return `${name}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`;
 }
+const sidOf = (req) => { const c = parseCookies(req); return c['__Host-sid'] || c.sid; };
 async function startSession(userId) {
   const token = crypto.randomBytes(32).toString('base64url');
   await db.run('INSERT INTO sessions(token,user_id,created) VALUES(?,?,?)', sha(token), userId, Date.now());
@@ -381,7 +386,7 @@ async function ensureCurrent(req, row) {
 // другого аккаунта после смены cookie. Сама метка не даёт доступ.
 const sessionTag = token => sha('tab:' + token).slice(0, 24);
 async function currentUser(req) {
-  const t = parseCookies(req).sid;
+  const t = sidOf(req);
   if (!t || (req.headers['x-diary-session'] && req.headers['x-diary-session'] !== sessionTag(t))) return null;
   const row = await db.get(
     'SELECT u.id,u.role,u.login,u.kid_id,u.is_admin,s.created FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?',
@@ -514,7 +519,7 @@ async function login(req, res, body, login, password, role) {
       ? 'Это аккаунт тренера — войди через «Я тренер»'
       : 'Это аккаунт родителя — войди на странице для родителей');
   }
-  const old = parseCookies(req).sid;
+  const old = sidOf(req);
   if (old) await db.run('DELETE FROM sessions WHERE token=?', sha(old));
   const token = await startSession(user.id);
   send(res, 200, { role: user.role }, { 'Set-Cookie': cookie(req, token, SESSION_MS / 1000) });
@@ -650,11 +655,34 @@ async function pickThread(u, kidId, asked) {
   return thread;
 }
 
+// Защита от ботов и перебора: общий потолок запросов к API с одного адреса
+// и отдельный строгий — для страниц приглашений и первичной установки.
+const hits = new Map();
+function overLimit(key, limit, windowMs) {
+  const now = Date.now();
+  let h = hits.get(key);
+  if (!h || h.until <= now) {
+    if (hits.size > 50000) for (const [k, v] of hits) if (v.until <= now) hits.delete(k);
+    if (hits.size > 50000) return true; // под атакой не раздуваем память
+    h = { n: 0, until: now + windowMs };
+    hits.set(key, h);
+  }
+  h.n += 1;
+  return h.n > limit;
+}
+
 async function route(req, res, url) {
   const m = req.method;
   const p = url.pathname;
 
   if (p === '/healthz') return send(res, 200, { ok: true });
+
+  if (p.startsWith('/api/')) {
+    const ip = clientIp(req);
+    if (overLimit(`all|${ip}`, 600, 60_000)) throw httpErr(429, 'Слишком много запросов. Подожди минуту.');
+    if (m === 'POST' && (p.startsWith('/api/invites/') || p === '/api/setup')
+      && overLimit(`inv|${ip}`, 30, 10 * 60_000)) throw httpErr(429, 'Слишком много попыток. Подожди 10 минут.');
+  }
 
   if (m !== 'GET' && m !== 'HEAD') {
     if (!/^application\/json/i.test(req.headers['content-type'] || '')) throw httpErr(415, 'Нужен JSON');
@@ -710,7 +738,7 @@ async function route(req, res, url) {
       // Ссылка могла быть отозвана или использована во время scrypt.
       const user = await invitation(b.token);
       await replacePassword(user.id, salt, hash);
-      const old = parseCookies(req).sid;
+      const old = sidOf(req);
       if (old) await db.run('DELETE FROM sessions WHERE token=?', sha(old));
       return startSession(user.id);
     });
@@ -726,7 +754,7 @@ async function route(req, res, url) {
   }
 
   if (p === '/api/logout' && m === 'POST') {
-    const t = parseCookies(req).sid;
+    const t = sidOf(req);
     if (req.headers['x-diary-session'] && !(await currentUser(req))) throw httpErr(401, 'Нужен вход');
     if (t) await db.run('DELETE FROM sessions WHERE token=?', sha(t));
     return send(res, 200, { ok: true }, { 'Set-Cookie': cookie(req, '', 0) });
@@ -759,7 +787,7 @@ async function route(req, res, url) {
     const u = await currentUser(req);
     if (!u) throw httpErr(401, 'Нужен вход');
     const { rev, data } = await getApp();
-    const tag = sessionTag(parseCookies(req).sid);
+    const tag = sessionTag(sidOf(req));
     const allowed = await permittedKids();
     if (u.role === 'coach') {
       const mine = coachGroups(u, data);
@@ -1041,11 +1069,15 @@ const MIME = {
   '.woff2': 'font/woff2', '.webp': 'image/webp', '.webmanifest': 'application/manifest+json',
 };
 const SEC = {
-  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), interest-cohort=()',
+  // страница не делит окно и ресурсы с чужими сайтами
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'X-Permitted-Cross-Domain-Policies': 'none',
   // год только по https, иначе первый заход по http можно перехватить
   'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
 };
@@ -1096,6 +1128,7 @@ async function cleanup() {
   });
   for (const [k, f] of fails) if (f.until <= Date.now()) fails.delete(k);
   for (const [k, h] of chatRate) if (h.at(-1) < Date.now() - 60000) chatRate.delete(k);
+  for (const [k, h] of hits) if (h.until <= Date.now()) hits.delete(k);
 }
 
 async function start() {
