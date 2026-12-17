@@ -135,6 +135,43 @@ test('сохранение состояния, проверка данных и 
   assert.equal(st.kids[0].admin, undefined);
 });
 
+test('звёзды можно ставить по одному пункту, добавлять позже и убирать', async () => {
+  const c = client();
+  await c('POST', '/api/login', { login: 'coach', password: 'coach-secret1' });
+  let st = (await c('GET', '/api/state')).body;
+  st.kids[0].sessions = [{ date: '2026-12-05', present: true, r: { toes: 4 }, note: '' }];
+  assert.equal((await c('PUT', '/api/state', st)).status, 200);
+  st = (await c('GET', '/api/state')).body;
+  assert.deepEqual(st.kids[0].sessions[0].r, { toes: 4 });
+  st.kids[0].sessions[0].r = { toes: 4, eff: 5, tech: 3 };
+  assert.equal((await c('PUT', '/api/state', st)).status, 200);
+  st = (await c('GET', '/api/state')).body;
+  assert.deepEqual(st.kids[0].sessions[0].r, { eff: 5, toes: 4, tech: 3 });
+  st.kids[0].sessions[0].r = {};
+  assert.equal((await c('PUT', '/api/state', st)).status, 200);
+  st = (await c('GET', '/api/state')).body;
+  assert.deepEqual(st.kids[0].sessions[0], { date: '2026-12-05', present: true, r: {}, note: '', photos: [] });
+});
+
+test('журнал действий: всё записывается, читать может только главный тренер', async () => {
+  const boss = client(), stranger = client();
+  assert.equal((await stranger('POST', '/api/login', { login: 'coach', password: 'wrong-pass1' })).status, 401);
+  await boss('POST', '/api/login', { login: 'coach', password: 'coach-secret1' });
+  const st = (await boss('GET', '/api/state')).body;
+  st.kids[0].sessions.push({ date: '2026-12-06', present: true, r: { toes: 5 }, note: '' });
+  assert.equal((await boss('PUT', '/api/state', st)).status, 200);
+  assert.equal((await stranger('GET', '/api/audit')).status, 401);
+  const { rows } = (await boss('GET', '/api/audit')).body;
+  const fail = rows.find((r) => r.action === 'Вход' && r.status === 401);
+  assert.ok(fail && fail.who === 'coach' && fail.ip);
+  const edit = rows.find((r) => r.action === 'Изменение дневника' && r.status === 200);
+  assert.match(edit.detail, /2026-12-06 — Носочки 5★/);
+  assert.equal(edit.who, 'coach');
+  // через сайт журнал нельзя ни изменить, ни удалить
+  assert.equal((await boss('DELETE', '/api/audit')).status, 404);
+  assert.equal((await boss('PUT', '/api/audit', {})).status, 404);
+});
+
 test('родитель: создание доступа, вход и изоляция данных', async () => {
   const coach = client();
   await coach('POST', '/api/login', { login: 'coach', password: 'coach-secret1' });
@@ -276,6 +313,7 @@ test('фото: загрузка, доступ родителю только к 
 
   // доступ к файлам
   const parent = client(); await parent('POST', '/api/login', { login: 'mamaA', password: 'pass-aaa1' });
+  assert.equal((await parent('GET', '/api/audit')).status, 403);
   const sid = (await (async () => {
     const r = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: 'mamaA', password: 'pass-aaa1' }) });
     return r.headers.get('set-cookie').split(';')[0];
@@ -643,6 +681,7 @@ test('у приглашённого тренера только назначен
   assert.equal((await coach('POST','/api/invites/accept',{token,password:'valid123',agree:'privacy-1'})).status,400);
   assert.equal((await coach('POST','/api/invites/accept',{token,password:'coach-demo-valid1',agree:'privacy-1'})).status,200);
   const st = (await coach('GET','/api/state')).body;
+  assert.equal((await coach('GET','/api/audit')).status,403);
   assert.equal(st.admin,false);
   assert.deepEqual(st.groups.map(g=>g.id),[gid]);
   assert.ok(st.kids.length && st.kids.every(k=>k.gid===gid));

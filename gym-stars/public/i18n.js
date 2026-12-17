@@ -143,7 +143,13 @@ const DICT = [
   ['Пока нет оценок', 'No ratings yet', 'Noch keine Bewertungen'],
   ['Сменить фото ребёнка', 'Change child photo', 'Kinderfoto ändern'],
   ['Убрать фото', 'Remove photo', 'Foto entfernen'],
-  ['Поставь звёзды за все пункты', 'Give stars for every item', 'Vergib Sterne für alle Punkte'],
+  ['Убрать все звёзды', 'Remove all stars', 'Alle Sterne entfernen'],
+  ['Звёзды убраны', 'Stars removed', 'Sterne entfernt'],
+  ['без звёзд', 'no stars', 'ohne Sterne'],
+  ['Журнал действий', 'Activity log', 'Aktivitätsprotokoll'],
+  ['Видно только главному тренеру. Изменить или удалить записи нельзя.', 'Only the head coach can see this. Entries cannot be changed or deleted.', 'Nur für die Cheftrainerin sichtbar. Einträge können nicht geändert oder gelöscht werden.'],
+  ['Показать ещё', 'Show more', 'Mehr anzeigen'],
+  ['Записей пока нет', 'No entries yet', 'Noch keine Einträge'],
   ['Фото ещё загружается…', 'Photo is still uploading…', 'Foto wird noch hochgeladen…'],
   ['Выбери дату', 'Pick a date', 'Datum wählen'],
   ['Сохранено, +{s}', 'Saved, +{s}', 'Gespeichert, +{s}'],
@@ -364,18 +370,21 @@ const legalText = () => ({
  <p>Записи и сообщения остаются в базе до удаления карточки клубом. Закрытие доступа само по себе их не стирает. Фото добровольны (ст. 6(1)(a) GDPR). Отзыв в разделе «Фото и данные» не влияет на прошлую законную обработку.</p>
  <p>Можно запросить доступ, исправление, удаление, ограничение, а в применимых случаях перенос данных и возражение против обработки. Напишите оператору или обратитесь к главному тренеру. Вы вправе пожаловаться в надзорный орган по защите данных.</p>
  <p>Основания: ведение дневника занятий клуба (ст. 6(1)(b) и (f) GDPR), фото — по согласию (ст. 6(1)(a)). При активации доступа сохраняются время и редакция принятой политики (privacy-1).</p>
+ <p>Журнал безопасности: сервер записывает действия в аккаунтах (вход, изменения в дневнике, выдача доступов) с логином, временем и IP-адресом. Цель — защита от взлома и восстановление данных (ст. 6(1)(f) GDPR). Журнал видит только главный тренер, записи хранятся 12 месяцев и затем удаляются.</p>
  <p>Хостинг: Render (сервер приложения, регион Франкфурт) и Neon (база PostgreSQL, AWS Франкфурт). Оба провайдера — компании из США и обрабатывают данные по договору обработки (ст. 28 GDPR). Возможная передача в США — на основании стандартных договорных условий ЕС или EU-US Data Privacy Framework.</p>`,
  `<p>Families and coaches provide the child’s name, group, login and, if needed, birthday, parent name and phone. Coaches record attendance, scores and stickers. Coaches see monthly rankings. No automated admission decisions are made.</p>
  <p>Parents see their own child’s diary. Group coaches and the head coach see the profile and training history. Chats are stored on the server in separate conversations. The host processes requests and IP addresses. The server limits login attempts.</p>
  <p>Entries and messages remain until the club deletes the child’s profile. Removing access alone does not erase them. Photos are optional (GDPR Art. 6(1)(a)). Withdrawal under “Photos and data” does not affect prior lawful processing.</p>
  <p>Contact the operator or head coach for access, correction, erasure, restriction and, where applicable, portability or objection. You may complain to a data protection authority.</p>
  <p>Legal bases: running the club’s training diary (GDPR Art. 6(1)(b) and (f)); photos based on consent (Art. 6(1)(a)). When access is activated, the time and the accepted notice version (privacy-1) are stored.</p>
+ <p>Security log: the server records account actions (sign-in, diary changes, access management) with login, time and IP address, to protect against attacks and to restore data (GDPR Art. 6(1)(f)). Only the head coach can see the log; entries are kept for 12 months and then deleted.</p>
  <p>Hosting: Render (application server, Frankfurt region) and Neon (PostgreSQL database, AWS Frankfurt). Both are US companies processing data under a data processing agreement (GDPR Art. 28). Any transfer to the US relies on EU Standard Contractual Clauses or the EU-US Data Privacy Framework.</p>`,
  `<p>Familien und Trainer teilen dem Verein Name des Kindes, Gruppe, Login und bei Bedarf Geburtsdatum, Elternname und Telefonnummer mit. Trainer erfassen Teilnahme, Bewertungen und Sticker und sehen die Monatsrangliste. Über die Teilnahme wird nicht automatisiert entschieden.</p>
  <p>Eltern sehen das Tagebuch ihres eigenen Kindes. Gruppen- und Haupttrainer sehen Profil und Trainingsverlauf. Chats werden nach Gesprächspartner getrennt auf dem Server gespeichert. Der Hoster verarbeitet Anfragen und IP-Adressen. Der Server begrenzt Anmeldeversuche.</p>
  <p>Einträge und Nachrichten bleiben bis zur Löschung des Kinderprofils durch den Verein gespeichert. Ein Zugangsentzug allein löscht sie nicht. Fotos sind freiwillig (Art. 6 Abs. 1 lit. a DSGVO). Ein Widerruf unter „Fotos und Daten“ berührt die Rechtmäßigkeit der bisherigen Verarbeitung nicht.</p>
  <p>Für Auskunft, Berichtigung, Löschung, Einschränkung sowie ggf. Datenübertragbarkeit und Widerspruch wenden Sie sich an den Verantwortlichen oder die Trainingsleitung. Sie können sich bei einer Datenschutzaufsichtsbehörde beschweren.</p>
  <p>Rechtsgrundlagen: Führung des Trainingstagebuchs des Vereins (Art. 6 Abs. 1 lit. b und f DSGVO), Fotos auf Grundlage einer Einwilligung (Art. 6 Abs. 1 lit. a DSGVO). Bei der Aktivierung des Zugangs werden Zeitpunkt und Version der akzeptierten Hinweise (privacy-1) gespeichert.</p>
+ <p>Sicherheitsprotokoll: Der Server protokolliert Kontoaktionen (Anmeldung, Änderungen im Tagebuch, Zugangsverwaltung) mit Login, Zeitpunkt und IP-Adresse – zum Schutz vor Angriffen und zur Wiederherstellung von Daten (Art. 6 Abs. 1 lit. f DSGVO). Nur die Cheftrainerin sieht das Protokoll; Einträge werden nach 12 Monaten gelöscht.</p>
  <p>Hosting: Render (Anwendungsserver, Region Frankfurt) und Neon (PostgreSQL-Datenbank, AWS Frankfurt). Beide Anbieter sind US-Unternehmen und verarbeiten Daten im Auftrag (Art. 28 DSGVO). Eine etwaige Übermittlung in die USA erfolgt auf Grundlage der EU-Standardvertragsklauseln oder des EU-US Data Privacy Framework.</p>`),
  terms:tr(
  'Дневник для совершеннолетних тренеров и законных представителей. Не передавайте пароли и приглашения. Размещайте только разрешённые фото одного ребёнка. Не пересылайте чужие данные, не указывайте диагнозы в чате и комментариях. Звёзды помогают следить за прогрессом. Для исправления оценок напишите тренеру. В приложении нет продаж и платных подписок. Условия оплаты занятий уточняйте в клубе. © 2026 RSG Star System. Дизайн, иллюстрации и тексты принадлежат автору, копирование без разрешения запрещено. Шрифты Nunito и Cormorant Garamond — по лицензии SIL Open Font License 1.1.',

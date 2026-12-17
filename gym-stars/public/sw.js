@@ -1,6 +1,6 @@
 'use strict';
 // Кешируем только публичные файлы. API, фотографии и вход всегда требуют сети.
-const version = 'rsg-shell-24';
+const version = 'rsg-shell-25';
 const shell = ['/', '/app.js', '/i18n.js', '/style.css', '/diary.css', '/fonts/fonts.css',
   '/mark.svg', '/ribbon.webp','/charms.webp','/poses.png','/figures.png', '/site.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png',
   ...['nunito','cormorant'].flatMap(f => ['latin','cyrillic'].map(l => '/fonts/' + f + '-' + l + '.woff2'))];

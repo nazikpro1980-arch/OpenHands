@@ -97,6 +97,16 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE INDEX IF NOT EXISTS msg_kid ON messages(kid_id,id);
 CREATE UNIQUE INDEX IF NOT EXISTS parent_kid ON users(kid_id) WHERE role='parent';
 INSERT OR IGNORE INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}');
+CREATE TABLE IF NOT EXISTS audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  who TEXT NOT NULL,
+  ip TEXT NOT NULL,
+  action TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
 `;
 
 // Время в миллисекундах не влезает в INTEGER PostgreSQL, поэтому BIGINT.
@@ -154,6 +164,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS parent_kid ON users(kid_id) WHERE role='parent
 INSERT INTO app(id,rev,data) VALUES(1,0,'{"kids":[],"groups":[],"kom":{}}') ON CONFLICT DO NOTHING;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_at BIGINT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_ver TEXT;
+CREATE TABLE IF NOT EXISTS audit(
+  id BIGSERIAL PRIMARY KEY,
+  at BIGINT NOT NULL,
+  who TEXT NOT NULL,
+  ip TEXT NOT NULL,
+  action TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
 `;
 
 function openSqlite() {
@@ -404,6 +424,7 @@ async function currentUser(req) {
     await db.run('DELETE FROM sessions WHERE token=?', sha(t));
     return null;
   }
+  req.who = row.login;
   return row;
 }
 function clientIp(req) {
@@ -443,8 +464,10 @@ function cleanState(b, owners) {
       const photos = Array.isArray(s.photos) ? s.photos.filter((id) => photoOk(owners, id, k.id)).slice(0, 6) : [];
       if (s.present === false) return { date: s.date, present: false, r: {}, note, photos };
       const r = {};
+      // пункты можно оценивать по одному: неоценённого пункта просто нет
       for (const c of CRIT) {
         const v = s.r && s.r[c];
+        if (v === undefined || v === null || v === 0) continue;
         if (!Number.isInteger(v) || v < 1 || v > 5) throw bad('Оценка должна быть от 1 до 5');
         r[c] = v;
       }
@@ -509,6 +532,7 @@ const needCoach = (u) => {
 };
 
 async function login(req, res, body, login, password, role) {
+  req.who = login.slice(0, 40);
   const ip = clientIp(req);
   const name = loginKey(login);
   const k1 = `ip|${ip}`;
@@ -677,6 +701,86 @@ function overLimit(key, limit, windowMs) {
   }
   h.n += 1;
   return h.n > limit;
+}
+
+/* ---------- журнал действий: пишет сервер, читает только главный тренер ---------- */
+const AUDIT_DAYS = 365;
+const CNAME = { eff: 'Старание', toes: 'Носочки', tech: 'Техника', conc: 'Внимание' };
+const ACTIONS = [
+  ['POST', /^\/api\/login$/, 'Вход'],
+  ['POST', /^\/api\/logout$/, 'Выход'],
+  ['POST', /^\/api\/setup$/, 'Создание главного тренера'],
+  ['POST', /^\/api\/invites$/, 'Ссылка-приглашение'],
+  ['POST', /^\/api\/invites\/accept$/, 'Активация доступа'],
+  ['PUT', /^\/api\/state$/, 'Изменение дневника'],
+  ['PUT', /^\/api\/me\/photos$/, 'Согласие на фото'],
+  ['PUT', /^\/api\/me\/password$/, 'Смена своего пароля'],
+  ['POST', /^\/api\/photos$/, 'Загрузка фото'],
+  ['POST', /^\/api\/chat\/[^/]+$/, 'Сообщение в чате'],
+  ['DELETE', /^\/api\/(coaches|parents)\//, 'Удаление доступа'],
+  ['PUT', /^\/api\/(coaches|parents)\/[^/]+\/password$/, 'Смена пароля аккаунта'],
+  ['GET', /^\/api\/audit$/, 'Просмотр журнала'],
+];
+const SKIP = [/^\/api\/invites\/check$/, /^\/api\/chat\/[^/]+\/read$/];
+function auditAction(m, p, status) {
+  if (!p.startsWith('/api/') || SKIP.some((r) => r.test(p))) return null;
+  const hit = ACTIONS.find(([mm, r]) => mm === m && r.test(p));
+  if (hit) return hit[2] + (/\/(coaches|parents)\//.test(p) ? ' · ' + safePath(p).split('/')[3] : '');
+  // чтение не пишем, кроме попыток залезть туда, куда нельзя
+  if (m === 'GET' || m === 'HEAD') return status === 403 || status === 429 ? `${m} ${safePath(p)}` : null;
+  return `${m} ${safePath(p)}`;
+}
+function safePath(p) { try { return decodeURIComponent(p).slice(0, 120); } catch { return p.slice(0, 120); } }
+async function writeAudit(req, status) {
+  const action = auditAction(req.method, req.auditPath, status);
+  if (!action || !db) return;
+  const detail = (req.notes || []).join('\n').slice(0, 8000);
+  await db.run('INSERT INTO audit(at,who,ip,action,status,detail) VALUES(?,?,?,?,?,?)',
+    Date.now(), String(req.who || '—').slice(0, 60), clientIp(req).slice(0, 64), action.slice(0, 160), status, detail);
+}
+// что именно поменялось в дневнике, человеческими словами
+function diffState(a, b) {
+  const out = [];
+  const st = (s) => s.present === false ? 'не была' : (CRIT.filter((c) => s.r && s.r[c]).map((c) => `${CNAME[c]} ${s.r[c]}★`).join(', ') || 'была, без звёзд');
+  const A = new Map((a.kids || []).map((k) => [k.id, k]));
+  const B = new Set((b.kids || []).map((k) => k.id));
+  for (const k of b.kids || []) {
+    const o = A.get(k.id);
+    if (!o) { out.push(`Добавлен ребёнок «${k.name}»`); continue; }
+    const os = new Map((o.sessions || []).map((s) => [s.date, s])), ns = new Map((k.sessions || []).map((s) => [s.date, s]));
+    for (const [d, s] of ns) {
+      const prev = os.get(d);
+      if (!prev) out.push(`${k.name}: ${d} — ${st(s)}`);
+      else if (JSON.stringify(prev) !== JSON.stringify(s)) {
+        const was = st(prev), now = st(s);
+        out.push(`${k.name}: ${d} — ` + (was === now ? 'комментарий или фото изменены' : `${was} → ${now}`));
+      }
+    }
+    for (const [d, s] of os) if (!ns.has(d)) out.push(`${k.name}: ${d} — тренировка убрана (было: ${st(s)})`);
+    const so = (o.stickers || []).length, sn = (k.stickers || []).length;
+    if (so !== sn) out.push(`${k.name}: наклейки ${so} → ${sn}`);
+    const fields = { name: 'имя', birth: 'дата рождения', parent: 'родитель', phone: 'телефон', gid: 'группа', avatar: 'фото профиля' };
+    const ch = Object.keys(fields).filter((f) => JSON.stringify(o[f] ?? null) !== JSON.stringify(k[f] ?? null)).map((f) => fields[f]);
+    if (ch.length) out.push(`${k.name}: изменено — ${ch.join(', ')}${o.name !== k.name ? ` (было «${o.name}»)` : ''}`);
+  }
+  for (const o of a.kids || []) if (!B.has(o.id)) out.push(`Удалён ребёнок «${o.name}»`);
+  const G = new Map((a.groups || []).map((g) => [g.id, g]));
+  for (const g of b.groups || []) {
+    const o = G.get(g.id);
+    if (!o) out.push(`Добавлена группа «${g.name}»`);
+    else {
+      if (o.name !== g.name) out.push(`Группа «${o.name}» переименована в «${g.name}»`);
+      if (JSON.stringify(o.coaches || []) !== JSON.stringify(g.coaches || [])) out.push(`Группа «${g.name}»: тренеры — ${(g.coaches || []).join(', ') || 'нет'}`);
+    }
+  }
+  const bg = new Set((b.groups || []).map((g) => g.id));
+  for (const o of a.groups || []) if (!bg.has(o.id)) out.push(`Удалена группа «${o.name}»`);
+  const names = new Map([...(a.kids || []), ...(b.kids || [])].map((k) => [k.id, k.name]));
+  for (const key of new Set([...Object.keys(a.kom || {}), ...Object.keys(b.kom || {})])) {
+    const x = (a.kom || {})[key], y = (b.kom || {})[key];
+    if (x !== y) out.push(`Гимнастка месяца ${key.split('|')[1] || key}: ${y ? names.get(y) || y : 'снята'}`);
+  }
+  return out;
 }
 
 async function route(req, res, url) {
@@ -874,6 +978,7 @@ async function route(req, res, url) {
         next = { groups: cur.data.groups, kids, kom: Object.fromEntries(Object.entries(kom).filter(([, v]) => live.has(v))) };
       }
       if (next.kids.length > 300 || Object.keys(next.kom).length > 2000) throw bad('Неверные данные');
+      req.notes.push(...diffState(cur.data, next).slice(0, 200));
       await saveApp(next);
       const ids = next.kids.map((k) => k.id);
       for (const old of cur.data.kids) {
@@ -1069,6 +1174,13 @@ async function route(req, res, url) {
     return send(res, 200, { ok: true, tag: sessionTag(token) }, { 'Set-Cookie': cookie(req, token, SESSION_MS / 1000) });
   }
 
+  if (p === '/api/audit' && m === 'GET') {
+    needAdmin(await currentUser(req));
+    const before = Number(url.searchParams.get('before')) || Number.MAX_SAFE_INTEGER;
+    const rows = await db.all('SELECT id,at,who,ip,action,status,detail FROM audit WHERE id<? ORDER BY id DESC LIMIT 200', before);
+    return send(res, 200, { rows });
+  }
+
   if (p.startsWith('/api/')) throw httpErr(404, 'Не найдено');
   return serveStatic(req, res, p);
 }
@@ -1109,21 +1221,26 @@ function serveStatic(req, res, p) {
 }
 
 const server = http.createServer(async (req, res) => {
+  req.notes = [];
   try {
     const url = new URL(req.url, 'http://x');
+    req.auditPath = url.pathname;
     await route(req, res, url);
   } catch (e) {
     const status = e.status || 500;
     if (status === 500) console.error(e);
+    if (status !== 500 && e.message) req.notes.push(e.message);
     if (!res.headersSent) send(res, status, { error: status === 500 ? 'Ошибка сервера' : e.message });
     else res.end();
   }
+  if (req.auditPath) writeAudit(req, res.statusCode).catch((e) => console.error('Журнал не записан:', e.message));
 });
 
 // уборка: старые сессии и записи о неудачных входах
 async function cleanup() {
   await db.run('DELETE FROM invitations WHERE expires<=?', Date.now());
   await db.run('DELETE FROM sessions WHERE created<?', Date.now() - SESSION_MS);
+  await db.run('DELETE FROM audit WHERE at<?', Date.now() - AUDIT_DAYS * 864e5);
   // фото, на которые больше нет ссылок (удалённый ребёнок, убранная тренировка), стираем через час
   await transaction(async () => {
     const used = new Set();

@@ -51,7 +51,9 @@ const minPw = (role) => MIN_PW[role] || MIN_PW.coach;
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const sum = (s) => Object.values(s.r).reduce((a, b) => a + b, 0);
+const sum = (s) => Object.values(s.r || {}).reduce((a, b) => a + b, 0);
+// средняя звезда за тренировку — только по оценённым пунктам
+const avgOf = (s) => { const n = Object.values(s.r || {}).filter(Boolean).length; return n ? sum(s) / n : 0; };
 const fmt = (d) => new Date(d + 'T00:00').toLocaleDateString(LOC(), { day: 'numeric', month: 'long' });
 const trainers = (g) => (g && g.coaches && g.coaches.length) ? g.coaches.map(esc).join(', ') : '';
 const byName = (a, b) => a.localeCompare(b, LOC());
@@ -144,6 +146,23 @@ let draft = {};
 let draftPhotos = [];
 let draftDate = '', draftNote = '', draftHere = true, loadedKey = null, lastKid = null;
 const sessOn = (c, d) => (c ? c.sessions.find((x) => x.date === d) : null);
+/* записать черновик оценки в дневник сразу: звёзды не теряются, даже если не нажать «Сохранить» */
+function commitDraft(keepEmpty) {
+  const c = state.kids[state.active];
+  const date = ($('#date') && $('#date').value) || draftDate;
+  if (!c || !date) return null;
+  const here = $('#here') ? $('#here').checked : draftHere;
+  const r = {};
+  for (const x of CRITERIA) if (draft[x.id]) r[x.id] = draft[x.id];
+  const note = ($('#note') ? $('#note').value : draftNote).trim();
+  c.sessions = c.sessions.filter((s) => s.date !== date);
+  const empty = here && !Object.keys(r).length && !note && !draftPhotos.length;
+  if (!empty || keepEmpty) c.sessions.push({ date, present: here, r: here ? r : {}, note, photos: draftPhotos.slice() });
+  c.sessions.sort((a, z) => a.date.localeCompare(z.date));
+  draftDate = date; draftNote = note; draftHere = here;
+  save();
+  return here ? sum({ r }) : 0;
+}
 function loadDraft() {
   const s = sessOn(state.kids[state.active], draftDate);
   draft = s && s.present !== false ? { ...s.r } : {};
@@ -173,6 +192,43 @@ async function api(method, url, body) {
   if (!r.ok) throw Object.assign(new Error(T((j && j.error) || 'Ошибка {n}', { n: r.status })), { status: r.status, data: j });
   return j;
 }
+/* последняя версия с сервера — от неё считаем, что поменяли на этом устройстве */
+let base = null;
+const snap = () => JSON.parse(JSON.stringify({ kids: state.kids, groups: state.groups, kom: state.kom }));
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// вклеить свои правки в свежие данные сервера: чужие изменения остаются, свои не теряются
+function mergeList(srv, loc, bas, key, item) {
+  const S = new Map(srv.map((x) => [x[key], x])), L = new Map(loc.map((x) => [x[key], x])), B = new Map(bas.map((x) => [x[key], x]));
+  const out = [];
+  for (const x of srv) {
+    const k = x[key];
+    if (!B.has(k)) { out.push(L.get(k) || x); continue; }
+    if (!L.has(k)) { if (same(x, B.get(k))) continue; out.push(x); continue; }
+    out.push(same(L.get(k), B.get(k)) ? x : item ? item(x, L.get(k), B.get(k)) : L.get(k));
+  }
+  for (const x of loc) if (!S.has(x[key]) && !B.has(x[key])) out.push(x);
+  return out;
+}
+function mergeKid(srv, loc, bas) {
+  const out = { ...srv };
+  for (const f of new Set([...Object.keys(loc), ...Object.keys(bas)])) {
+    if (f !== 'sessions' && !same(loc[f], bas[f])) { if (f in loc) out[f] = loc[f]; else delete out[f]; }
+  }
+  out.sessions = mergeList(srv.sessions || [], loc.sessions || [], bas.sessions || [], 'date').sort((a, z) => a.date.localeCompare(z.date));
+  return out;
+}
+function mergeState(srv, loc, bas) {
+  const kom = { ...(srv.kom || {}) };
+  for (const k of new Set([...Object.keys(loc.kom || {}), ...Object.keys(bas.kom || {})])) {
+    if (same((loc.kom || {})[k], (bas.kom || {})[k])) continue;
+    if (k in (loc.kom || {})) kom[k] = loc.kom[k]; else delete kom[k];
+  }
+  return {
+    kids: mergeList(srv.kids || [], loc.kids, bas.kids, 'id', mergeKid),
+    groups: same(loc.groups, bas.groups) ? srv.groups : mergeList(srv.groups || [], loc.groups, bas.groups, 'id'),
+    kom,
+  };
+}
 function applyServer(j) {
   state.photoKids = j.photoKids || [];
   state.storedPhotos = !!j.storedPhotos;
@@ -185,6 +241,7 @@ function applyServer(j) {
     state.active = 0;
   }
   if (!(state.active >= 0 && state.active < state.kids.length)) state.active = 0;
+  base = snap();
 }
 const loadState = async () => applyServer(await api('GET', '/api/state'));
 
@@ -207,11 +264,27 @@ async function flush() {
   if (pushing && !await pushing) return false;
   if (!dirty) return true;
   dirty = false;
+  let merged = false;
   pushing = (async () => {
+    for (let tries = 0; ; tries++) {
+    const sent = snap();
     try {
-      const j = await api('PUT', '/api/state', { rev: state.rev, kids: state.kids, groups: state.groups, kom: state.kom });
-      state.rev = j.rev; return true;
+      const j = await api('PUT', '/api/state', { rev: state.rev, ...sent });
+      state.rev = j.rev; base = sent; return true;
     } catch (e) {
+      if (e.status === 409 && tries < 3 && base) {
+        // кто-то сохранил раньше (другое устройство или вкладка): берём свежие данные и докладываем свои правки
+        let j;
+        try { j = await api('GET', '/api/state'); } catch (e2) { if (e2.status === 401) { clearSession(); return false; } dirty = true; setCst('err'); return false; }
+        if (j.role !== 'coach') return false;
+        const mine = snap(), was = base, kidId = state.kids[state.active]?.id;
+        applyServer(j);
+        Object.assign(state, mergeState(j, mine, was));
+        const i = state.kids.findIndex((k) => k.id === kidId);
+        if (i >= 0) state.active = i;
+        merged = true;
+        continue;
+      }
       if (e.status === 409) {
         await loadState().catch(() => {});
         toast(T('Данные изменились на другом устройстве — обновил. Повтори действие.'), 4000);
@@ -220,9 +293,11 @@ async function flush() {
       if (e.status === 401) { clearSession(); return false; }
       dirty = true; setCst('err'); return false;
     }
+    }
   })();
   const ok = await pushing;
   pushing = null;
+  if (ok && merged) { loadedKey = null; render(); }
   if (ok && dirty) return flush();
   if (ok || !dirty) setCst('ok');
   return ok;
@@ -388,7 +463,8 @@ function render() {
   const rated = sessOn(c, draftDate);
   const total = c.sessions.reduce((a, s) => a + sum(s), 0);
   const pres = c.sessions.filter((s) => s.present !== false);
-  const avg = pres.length ? pres.reduce((a, s) => a + sum(s) / CRITERIA.length, 0) / pres.length : 0;
+  const scored = pres.filter((s) => avgOf(s) > 0);
+  const avg = scored.length ? scored.reduce((a, s) => a + avgOf(s), 0) / scored.length : 0;
   let lvl = LEVELS[0], next = null;
   LEVELS.forEach((l, i) => { if (total >= l[0]) { lvl = l; next = LEVELS[i + 1] || null; } });
   const prog = next ? Math.round((total - lvl[0]) / (next[0] - lvl[0]) * 100) : 100;
@@ -405,6 +481,7 @@ function render() {
     <div class="thumbs" id="dph">${photosOn(c)?draftThumbs():''}</div>
     <input type="text" id="note" aria-label="${T('Комментарий (необязательно)')}" placeholder="${T('Комментарий (необязательно)')}" maxlength="120" value="${esc(draftNote)}">
     <button class="instant" id="quickStk" type="button">${charm(0)}${charm(6)}${charm(12)}<strong>${T('Наклейки')}</strong><span>${(c.stickers||[]).length} / 16</span>${ic('right')}</button>
+    ${CRITERIA.some((x) => draft[x.id]) ? `<button class="btn ghost" id="clrS" type="button">${T('Убрать все звёзды')}</button>` : ''}
     <button class="btn" id="saveS">${T(rated ? 'Обновить оценки' : 'Сохранить оценки')}</button>
   </div>`}
   <div class="card profile">
@@ -431,8 +508,8 @@ function render() {
     <h3>${ic('heart', 'hi fl')}${T('История')}</h3>
     ${c.sessions.length ? [...c.sessions].reverse().map((s, ri) => {
       const i = c.sessions.length - 1 - ri;
-      return `<div class="hist"><div class="hh"><b>${fmt(s.date)}</b>${s.present === false ? `<span class="badge end">${T('не была')}</span>` : starsRO(sum(s) / CRITERIA.length)}</div>
-      <div class="crit">${s.present === false ? '' : CRITERIA.map((cr) => T(cr.name) + ' ' + s.r[cr.id]).join(' · ')}</div>
+      return `<div class="hist"><div class="hh"><b>${fmt(s.date)}</b>${s.present === false ? `<span class="badge end">${T('не была')}</span>` : starsRO(avgOf(s))}</div>
+      <div class="crit">${s.present === false ? '' : CRITERIA.filter((cr) => s.r && s.r[cr.id]).map((cr) => T(cr.name) + ' ' + s.r[cr.id]).join(' · ') || T('без звёзд')}</div>
       ${s.note ? `<div class="note">${esc(s.note)}</div>` : ''}
       ${photosOn(c) && (s.photos || []).length ? `<div class="thumbs">${s.photos.map((id) => `<img class="thumb" role="button" tabindex="0" loading="lazy" data-full="${id}" src="${photoUrl(id)}" alt="${T('Фото тренировки')}">`).join('')}</div>` : ''}
       ${isP ? '' : `<button class="btn ghost" data-rm="${i}">${T('убрать')}</button>`}</div>`;
@@ -692,6 +769,7 @@ function renderKeys() {
   $('#kmenu').innerHTML = `<h4>${ic('key','hi')}${T(isAdmin() ? 'Доступы' : 'Мой аккаунт')}</h4>
     <div class="kn"><b>${esc(state.session.login)}</b><div class="note">${T(role)}</div></div>
     <button class="btn sec" id="myPw">${T('Сменить мой пароль')}</button>`
+    + (isAdmin() ? `<button class="btn sec" id="logBtn">${ic('key','hi')}${T('Журнал действий')}</button>` : '')
     + (isAdmin() ? coachesHtml() + `<h5>${T('Родители')}</h5>` +
       (kids.length ? kids.map(c => {
         const p = state.parents.find(x => x.kidId === c.id);
@@ -745,6 +823,25 @@ $('#linkCopy').onclick = async () => {
 $('#linkDone').onclick = () => $('#linkDlg').close();
 $('#linkDlg').onclose = () => { $('#inviteUrl').value = ''; };
 
+/* ---------- журнал действий (только главный тренер) ---------- */
+let logBefore = 0;
+async function openLog(more) {
+  const box = $('#logBody');
+  if (!more) { logBefore = 0; box.innerHTML = ''; $('#logDlg').showModal(); }
+  try {
+    const { rows } = await api('GET', '/api/audit' + (logBefore ? '?before=' + logBefore : ''));
+    if (!rows.length && !more) box.innerHTML = `<div class="note">${T('Записей пока нет')}</div>`;
+    box.insertAdjacentHTML('beforeend', rows.map((r) => `<div class="logr${r.status >= 400 ? ' bad' : ''}">
+      <div class="lh"><b>${esc(new Date(r.at).toLocaleString(LOC(), { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }))}</b>
+      <span>${esc(r.who)}</span><span>${esc(r.action)}</span>${r.status >= 400 ? `<i>${r.status}</i>` : ''}<small>${esc(r.ip)}</small></div>
+      ${r.detail ? `<div class="ld">${esc(r.detail).replace(/\n/g, '<br>')}</div>` : ''}</div>`).join(''));
+    if (rows.length) logBefore = rows[rows.length - 1].id;
+    $('#logMore').hidden = rows.length < 200;
+  } catch (e) { box.insertAdjacentHTML('beforeend', `<div class="note">${esc(e.message)}</div>`); }
+}
+$('#logMore').onclick = () => openLog(true);
+$('#logClose').onclick = () => $('#logDlg').close();
+
 /* ---------- события ---------- */
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button'), t = b || e.target, id = t.id;
@@ -757,21 +854,23 @@ document.addEventListener('click', async (e) => {
     $('#nBirth').max = todayStr();
     $('#dlg').showModal(); return;
   }
-  if (t.classList.contains('star') && t.dataset.v) {
-    draft[t.parentNode.dataset.c] = +t.dataset.v;
-    t.parentNode.querySelectorAll('.star').forEach((s) => s.classList.toggle('f', +s.dataset.v <= +t.dataset.v)); return;
+  if (t.classList.contains('star') && t.dataset.v && t.parentNode.dataset.c) {
+    // повторное нажатие на ту же звезду убирает оценку этого пункта
+    const cid = t.parentNode.dataset.c, v = +t.dataset.v;
+    if (draft[cid] === v) delete draft[cid]; else draft[cid] = v;
+    commitDraft(); render(); return;
+  }
+  if (id === 'clrS') {
+    for (const x of CRITERIA) delete draft[x.id];
+    commitDraft(); render(); toast(T('Звёзды убраны')); return;
   }
   if (id === 'saveS') {
     const here = $('#here').checked;
-    if (here && CRITERIA.some((x) => !draft[x.id])) { toast(T('Поставь звёзды за все пункты')); return; }
     if (uploading) { toast(T('Фото ещё загружается…')); return; }
     const date = $('#date').value;
     if (!date) { toast(T('Выбери дату')); return; }
     const was = !!sessOn(c, date);
-    c.sessions = c.sessions.filter((s) => s.date !== date);
-    c.sessions.push({ date, present: here, r: here ? { ...draft } : {}, note: $('#note').value.trim(), photos: draftPhotos.slice() });
-    c.sessions.sort((a, z) => a.date.localeCompare(z.date));
-    const n = here ? sum({ r: draft }) : 0; draftDate = date; loadedKey = null; save(); render();
+    const n = commitDraft(true); loadedKey = null; render();
     if (!await flush()) return;
     toast(here ? T(was ? 'Обновлено, {s}' : 'Сохранено, +{s}', { s: starsText(n) }) : T('Отмечено: не была')); return;
   }
@@ -851,7 +950,9 @@ document.addEventListener('change', async (e) => {
     const row = e.target.closest('.here');
     row.classList.toggle('on', draftHere);            // зелёной строка становится только с галочкой
     row.querySelector('span').textContent = hereMark(draftHere);
+    commitDraft(); return;
   }
+  if (e.target.id === 'note') { if (sessOn(state.kids[state.active], draftDate)) commitDraft(); return; }
   if (e.target.id === 'kg') { state.kids[state.active].gid = e.target.value || null; save(); render(); toast(T('Группа изменена')); }
 });
 
@@ -873,7 +974,7 @@ $('#addForm').addEventListener('submit', async e => {
 });
 $('#addCancel').onclick = () => $('#dlg').close();
 $('#imgClose').onclick = () => $('#imgDlg').close();
-['#dlg', '#gdlg', '#stkDlg', '#pwDlg', '#outDlg', '#imgDlg', '#chatDlg', '#legalDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
+['#dlg', '#gdlg', '#stkDlg', '#pwDlg', '#outDlg', '#imgDlg', '#chatDlg', '#legalDlg', '#logDlg'].forEach((s) => $(s).addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); }));
 
 document.addEventListener('keydown',e=>{
   if(e.target.matches('.thumb[data-full]') && ['Enter',' '].includes(e.key)){ e.preventDefault(); e.target.click(); }
@@ -906,6 +1007,8 @@ $('#kmenu').addEventListener('click', e => {
     $('#access')?.scrollIntoView({block:'center'});
   } else if (b.dataset.reset || b.dataset.cdel) {
     changeAccess({role:'coach', login:b.dataset.reset || b.dataset.cdel, reset:true}, !!b.dataset.cdel);
+  } else if (b.id === 'logBtn') {
+    kOpen(false); openLog();
   } else if (b.id === 'myPw') {
     kOpen(false); $('#pwForm').reset();
     $('#newP').placeholder = T('Новый пароль (от {n} символов)', {n:minPw(state.session.role)});
